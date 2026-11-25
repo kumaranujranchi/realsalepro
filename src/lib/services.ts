@@ -44,6 +44,8 @@ export const tenantsService = {
 export const profilesService = {
   listByTenant: (tenantId: string, filters?: { role?: string; is_active?: boolean }) =>
     api.get<Profile[]>('/profiles', { tenant_id: tenantId, ...filters }),
+  listDrivers: (tenantId: string) =>
+    api.get<Profile[]>('/profiles/drivers', { tenant_id: tenantId }),
   create: (data: any) => api.post<Profile>('/profiles', data),
   update: (id: string, data: any) => api.patch<{ success: boolean }>(`/profiles/${id}`, data),
   delete: (id: string) => api.delete<{ success: boolean; message: string }>(`/profiles/${id}`),
@@ -108,8 +110,8 @@ export const salesService = {
     api.get<any[]>('/sales/leaderboard', params),
   create: (data: any) => api.post<any>('/sales', data),
   update: (id: string, data: any) => api.patch<{ success: boolean }>(`/sales/${id}`, data),
-  listPayments: (tenantId: string, saleId?: string) =>
-    api.get<any[]>('/sales/payments', { tenant_id: tenantId, sale_id: saleId }),
+  listPayments: (tenantId: string, filters?: any) =>
+    api.get<any[]>('/sales/payments', { tenant_id: tenantId, ...(typeof filters === 'string' ? { sale_id: filters } : (filters || {})) }),
   addPayment: (data: any) => api.post<any>('/sales/payments', data),
   deletePayment: (id: string) => api.delete<{ success: boolean }>(`/sales/payments/${id}`),
 };
@@ -135,6 +137,11 @@ export const siteVisitsService = {
     api.get<number>('/site-visits/count-pending', { tenant_id: tenantId }),
   request: (data: any) => api.post<any>('/site-visits', data),
   update: (id: string, data: any) => api.patch<{ success: boolean }>(`/site-visits/${id}`, data),
+  delete: (id: string) => api.delete<{ success: boolean }>(`/site-visits/${id}`),
+};
+
+export const reportsService = {
+  getReportsData: (params: any) => api.get<any>('/reports', params),
 };
 
 export const targetsService = {
@@ -303,7 +310,7 @@ export const whatsappHubService = {
   saveConfig: (data: any) =>
     api.post<{ success: boolean; message: string; config: any }>('/whatsapp/config', data),
   testConnection: (data?: { phoneNumberId?: string; accessToken?: string; tenant_id?: string; scope?: string }) =>
-    api.post<{ success: boolean; verifiedName?: string; displayPhoneNumber?: string; qualityRating?: string; codeVerificationStatus?: string; error?: string; notConfigured?: boolean }>('/whatsapp/test-connection', data || {}),
+    api.post<{ success: boolean; verifiedName?: string; displayPhoneNumber?: string; qualityRating?: string; codeVerificationStatus?: string; nameStatus?: string; status?: string; error?: string; notConfigured?: boolean }>('/whatsapp/test-connection', data || {}),
   testConfirmation: (data: { testPhone: string; customMessage?: string; tenant_id?: string }) =>
     api.post<{ success: boolean; messageId?: string; message?: string; error?: string }>('/whatsapp/test-confirmation', data),
   getWidgetConfig: (tenantId: string) =>
@@ -338,4 +345,53 @@ export const whatsappHubService = {
     api.post<{ success: boolean; label: string; authenticityScore: number }>(`/whatsapp/conversations/${conversationId}/label`, { label, notes }),
   getLearningPatterns: (params?: { tenant_id?: string; scope?: string }) =>
     api.get<{ success: boolean; patterns: any[] }>('/whatsapp/learning-patterns', params),
+  getAgents: (params?: { tenant_id?: string }) =>
+    api.get<{ success: boolean; agents: any[]; enabledAgentIds: string[] }>('/whatsapp/agents', params),
+  saveAgentsAccess: (data: { enabledAgentIds: string[]; tenant_id?: string }) =>
+    api.post<{ success: boolean; message: string; enabledAgentIds: string[] }>('/whatsapp/agents-access', data),
+  assignConversation: (conversationId: string, agentId: string) =>
+    api.post<{ success: boolean; message: string; assigned_to: string; assigned_agent_name: string }>(`/whatsapp/conversations/${conversationId}/assign`, { agentId }),
+};
+
+export const aiService = {
+  chat: (data: { messages: any[]; tenant_id?: string; profileId?: string }) =>
+    api.post<{ reply: string }>('/ai/chat', data),
+};
+
+export interface DpdpConsentAuditLog {
+  id: string;
+  anonymous_id: string;
+  user_id?: string;
+  policy_version: string;
+  language: string;
+  action_type: 'GRANTED' | 'REJECTED' | 'UPDATED' | 'WITHDRAWN';
+  preferences_essential: boolean;
+  preferences_analytics: boolean;
+  preferences_marketing: boolean;
+  notice_text_hash: string;
+  ip_address: string;
+  user_agent: string;
+  created_at: string;
+}
+
+export interface DpdpConsentSummary {
+  total_records?: string | number;
+  granted_count?: string | number;
+  rejected_count?: string | number;
+  updated_count?: string | number;
+  withdrawn_count?: string | number;
+  analytics_granted_count?: string | number;
+  marketing_granted_count?: string | number;
+}
+
+export const consentAdminService = {
+  getAuditLogs: (params?: { limit?: number; offset?: number; action_type?: string; language?: string }) =>
+    api.get<{
+      success: boolean;
+      total: number;
+      limit: number;
+      offset: number;
+      logs: DpdpConsentAuditLog[];
+      summary: DpdpConsentSummary;
+    }>('/v1/consent/audit-logs', params),
 };

@@ -3,8 +3,70 @@ import { query } from '../db/index.js';
 import { createSaleFromLead } from '../services/leadToSale.js';
 import { dispatchCrmConversionEvent } from '../services/capiService.js';
 import { sendLeadWelcomeWhatsApp } from '../services/whatsappService.js';
+import { getEffectivePermissions, isPlatformRole, normalizeRole } from '../middleware/auth.js';
+import { recordLeadConsent } from '../services/consentService.js';
 
 const router = Router();
+
+/**
+ * Resolves the Lead Visibility Scope ('self' | 'team' | 'overall')
+ * and whether the user is permitted to view all organization leads.
+ */
+export async function resolveLeadAccessScope(req, tenantId) {
+  if (!req.user) {
+    return { scope: 'overall', canViewAll: true, userId: null };
+  }
+
+  const isPlatform = isPlatformRole(req.user);
+  const normalizedRole = normalizeRole(req.user.role || '');
+  if (isPlatform || ['platform_admin', 'super_admin'].includes(normalizedRole)) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  const perms = await getEffectivePermissions(req.user);
+  if (perms?.is_admin) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  // Check explicit perspective configured on role
+  const leadsConfig = perms?.modules?.leads;
+  const perspective = leadsConfig?.perspective || perms?.leads_view;
+
+  if (perspective === 'self') {
+    return { scope: 'self', canViewAll: false, userId: req.user.id };
+  }
+  if (perspective === 'team') {
+    return { scope: 'team', canViewAll: false, userId: req.user.id };
+  }
+  if (perspective === 'overall') {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  // Fallback heuristics based on role name
+  const isExecutive = 
+    normalizedRole.includes('executive') || 
+    normalizedRole.includes('caller') || 
+    normalizedRole.includes('telecaller') ||
+    normalizedRole === 'sales_executive';
+
+  const isManager =
+    normalizedRole.includes('manager') ||
+    normalizedRole.includes('team_leader') ||
+    normalizedRole.includes('leader');
+
+  if (isExecutive) {
+    return { scope: 'self', canViewAll: false, userId: req.user.id };
+  }
+  if (isManager) {
+    return { scope: 'team', canViewAll: false, userId: req.user.id };
+  }
+  if (['admin', 'director', 'owner'].includes(normalizedRole)) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  // Safe default: self-isolated
+  return { scope: 'self', canViewAll: false, userId: req.user.id };
+}
 
 // 1. List Leads with filtering and search
 router.get('/', async (req, res) => {
@@ -55,14 +117,33 @@ router.get('/', async (req, res) => {
       sql += ` AND l.lead_score ILIKE $${params.length}`;
     }
 
-    // Executive filter
-    let effExec = executive_id || executiveFilter;
-    if (showOnlyMyLeads === 'true' || showOnlyMyLeads === true) {
-      effExec = profileId || req.user?.id;
-    }
-    if (effExec && effExec !== 'all') {
-      params.push(effExec);
-      sql += ` AND l.sales_executive_id = $${params.length}`;
+    // RBAC & Lead Visibility Scope Isolation
+    const { scope, canViewAll, userId } = await resolveLeadAccessScope(req, tenant_id);
+
+    if (!canViewAll) {
+      if (scope === 'self' && userId) {
+        params.push(userId);
+        sql += ` AND l.sales_executive_id = $${params.length}`;
+      } else if (scope === 'team' && userId) {
+        params.push(userId);
+        sql += ` AND (l.sales_executive_id = $${params.length} OR l.sales_executive_id IN (
+          WITH RECURSIVE subordinates AS (
+            SELECT id FROM profiles WHERE reporting_manager_id = $${params.length}
+            UNION ALL
+            SELECT p.id FROM profiles p INNER JOIN subordinates s ON p.reporting_manager_id = s.id
+          ) SELECT id FROM subordinates
+        ))`;
+      }
+    } else {
+      // Executive filter for privileged users
+      let effExec = executive_id || executiveFilter;
+      if (showOnlyMyLeads === 'true' || showOnlyMyLeads === true) {
+        effExec = profileId || req.user?.id;
+      }
+      if (effExec && effExec !== 'all') {
+        params.push(effExec);
+        sql += ` AND l.sales_executive_id = $${params.length}`;
+      }
     }
 
     // Project filter
@@ -135,10 +216,29 @@ router.get('/stats', async (req, res) => {
     let filterClause = 'tenant_id = $1';
     const params = [tenant_id];
 
-    const effExec = executive_id || executiveFilter;
-    if (effExec && effExec !== 'all') {
-      params.push(effExec);
-      filterClause += ` AND sales_executive_id = $${params.length}`;
+    // RBAC & Lead Visibility Scope Isolation
+    const { scope, canViewAll, userId } = await resolveLeadAccessScope(req, tenant_id);
+
+    if (!canViewAll) {
+      if (scope === 'self' && userId) {
+        params.push(userId);
+        filterClause += ` AND sales_executive_id = $${params.length}`;
+      } else if (scope === 'team' && userId) {
+        params.push(userId);
+        filterClause += ` AND (sales_executive_id = $${params.length} OR sales_executive_id IN (
+          WITH RECURSIVE subordinates AS (
+            SELECT id FROM profiles WHERE reporting_manager_id = $${params.length}
+            UNION ALL
+            SELECT p.id FROM profiles p INNER JOIN subordinates s ON p.reporting_manager_id = s.id
+          ) SELECT id FROM subordinates
+        ))`;
+      }
+    } else {
+      const effExec = executive_id || executiveFilter;
+      if (effExec && effExec !== 'all') {
+        params.push(effExec);
+        filterClause += ` AND sales_executive_id = $${params.length}`;
+      }
     }
 
     const effDateFilter = date_filter || dateFilter;
@@ -310,6 +410,12 @@ router.get('/executive-stats', async (req, res) => {
       eligibleProfiles = profilesResult.rows;
     }
 
+    // Isolate executive stats for non-privileged staff
+    const { scope, canViewAll, userId } = await resolveLeadAccessScope(req, targetTenantId);
+    if (!canViewAll && scope === 'self' && userId) {
+      eligibleProfiles = eligibleProfiles.filter(p => String(p.id) === String(userId));
+    }
+
     const executiveStats = eligibleProfiles.map(p => {
       const stat = statsByExecId.get(String(p.id)) || {};
       const total = parseInt(stat.total || 0, 10);
@@ -358,6 +464,21 @@ router.post('/', async (req, res) => {
     const targetTenantId = tenant_id || req.user?.tenant_id;
     if (!targetTenantId) return res.status(400).json({ error: 'tenant_id is required' });
 
+    // Strict RBAC permission check for creating new leads:
+    if (req.user && !isPlatformRole(req.user) && req.user.role !== 'super_admin') {
+      const perms = await getEffectivePermissions(req.user);
+      if (perms && !perms.is_admin) {
+        const canCreateLeads = 
+          perms.modules?.leads?.create === true ||
+          (perms.modules?.leads?.create === undefined && perms.menu?.crm !== 'none');
+        if (!canCreateLeads) {
+          return res.status(403).json({
+            error: 'You do not have permission to create leads.'
+          });
+        }
+      }
+    }
+
     // Check Plan Lead Limits (1,000 for Free Plan, 200,000 for Pro Plan)
     const tenantRes = await query('SELECT plan_tier, subscription_status FROM tenants WHERE id = $1', [targetTenantId]);
     const tenantRow = tenantRes.rows[0];
@@ -397,6 +518,20 @@ router.post('/', async (req, res) => {
     );
 
     const lead = result.rows[0];
+
+    // DPDP Act, 2023: Record statutory consent audit log proof for lead
+    try {
+      await recordLeadConsent({
+        leadId: lead.lead_id,
+        identifier: lead.mobile,
+        actionType: 'LEAD_CONSENT_GRANTED',
+        purpose: lead.purpose || 'Real Estate Inquiry & Property Follow-up',
+        ipAddress: req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || req.ip,
+        userAgent: req.headers['user-agent'] || 'CRM Manual / Direct Lead Form',
+      });
+    } catch (dpdpErr) {
+      console.warn('[DPDP] Lead creation consent logging warning:', dpdpErr.message);
+    }
 
     // If lead is created directly as Converted, create corresponding Sale record
     if (lead_status && String(lead_status).toLowerCase() === 'converted') {
@@ -603,6 +738,32 @@ router.patch('/:id', async (req, res) => {
     const { id } = req.params;
     const body = req.body;
 
+    // Strict RBAC permission check for updating lead contact details:
+    if (req.user && !isPlatformRole(req.user) && req.user.role !== 'super_admin') {
+      const perms = await getEffectivePermissions(req.user);
+      if (perms && !perms.is_admin) {
+        const canEditLeads = 
+          perms.modules?.leads?.edit === true ||
+          (perms.modules?.leads?.edit === undefined && perms.menu?.crm === 'edit');
+
+        // Check if caller is attempting to modify core contact details
+        const isEditingLeadDetails = 
+          body.customer_name !== undefined ||
+          body.mobile !== undefined ||
+          body.email !== undefined ||
+          body.project_id !== undefined ||
+          body.budget_range !== undefined ||
+          body.city !== undefined ||
+          body.purpose !== undefined;
+
+        if (isEditingLeadDetails && !canEditLeads) {
+          return res.status(403).json({
+            error: 'You have View-Only access for leads. You do not have permission to edit lead contact details.'
+          });
+        }
+      }
+    }
+
     const allowed = [
       'customer_name', 'mobile', 'email', 'lead_source', 'project_id',
       'sales_executive_id', 'budget_range', 'city', 'purpose',
@@ -770,9 +931,13 @@ router.post('/bulk-project', async (req, res) => {
 // 6. Delete Lead
 router.delete('/:id', async (req, res) => {
   try {
-    const role = req.user?.role;
-    if (role !== 'super_admin' && role !== 'platform_admin') {
-      return res.status(403).json({ error: 'Only Super Admin can delete leads' });
+    let hasDeletePermission = isPlatformRole(req.user) || req.user?.role === 'super_admin';
+    if (!hasDeletePermission && req.user) {
+      const perms = await getEffectivePermissions(req.user);
+      hasDeletePermission = perms?.is_admin || perms?.modules?.leads?.delete === true;
+    }
+    if (!hasDeletePermission) {
+      return res.status(403).json({ error: 'You do not have permission to delete leads' });
     }
     const { id } = req.params;
     await query(`DELETE FROM leads WHERE id = $1`, [id]);
@@ -785,9 +950,13 @@ router.delete('/:id', async (req, res) => {
 // 6b. Bulk Delete Leads
 router.post('/bulk-delete', async (req, res) => {
   try {
-    const role = req.user?.role;
-    if (role !== 'super_admin' && role !== 'platform_admin') {
-      return res.status(403).json({ error: 'Only Super Admin can delete leads' });
+    let hasDeletePermission = isPlatformRole(req.user) || req.user?.role === 'super_admin';
+    if (!hasDeletePermission && req.user) {
+      const perms = await getEffectivePermissions(req.user);
+      hasDeletePermission = perms?.is_admin || perms?.modules?.leads?.delete === true;
+    }
+    if (!hasDeletePermission) {
+      return res.status(403).json({ error: 'You do not have permission to delete leads' });
     }
     const { ids } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) {

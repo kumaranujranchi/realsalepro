@@ -19,8 +19,11 @@ import {
   Upload,
   Filter,
   Sparkles,
-  Building2
+  Building2,
+  FileSpreadsheet,
+  FileText
 } from 'lucide-react';
+import { UnitCostSheetModal } from '../components/inventory/UnitCostSheetModal';
 import * as XLSX from 'xlsx';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -104,6 +107,9 @@ export function InventoryPage() {
 
   // Unit Details State (Read-only view for agents)
   const [selectedUnitForDetails, setSelectedUnitForDetails] = useState<any | null>(null);
+
+  // Unit Cost Sheet & Demand Letter State
+  const [selectedUnitForCostSheet, setSelectedUnitForCostSheet] = useState<any | null>(null);
 
   // Excel Upload State
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -707,7 +713,7 @@ export function InventoryPage() {
                       </CardDescription>
                     </div>
                     {isAdmin && (
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
                         {/* Excel Upload hidden input trigger */}
                         <input
                           type="file"
@@ -716,12 +722,22 @@ export function InventoryPage() {
                           accept=".xlsx, .xls, .csv"
                           className="hidden"
                         />
-                        <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
-                          <Upload size={16} className="mr-1.5" /> Upload Excel
-                        </Button>
-                        <Button variant="primary" size="sm" onClick={() => { resetUnitForm(); setIsUnitModalOpen(true); }}>
-                          <Plus size={16} className="mr-1.5" /> Add Unit
-                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="flex-1 sm:flex-none h-9 px-3.5 text-xs font-semibold rounded-xl inline-flex items-center justify-center border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 hover:bg-gray-50 text-gray-700 dark:text-gray-200 shadow-xs active:scale-95 transition-all whitespace-nowrap"
+                        >
+                          <Upload size={14} className="mr-1.5 shrink-0" />
+                          <span>Upload Excel</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { resetUnitForm(); setIsUnitModalOpen(true); }}
+                          className="flex-1 sm:flex-none h-9 px-3.5 text-xs font-semibold rounded-xl inline-flex items-center justify-center bg-gradient-to-r from-[#00E576] to-[#00C853] text-[#0A1C37] hover:from-[#00C853] hover:to-[#00B048] shadow-xs active:scale-95 transition-all whitespace-nowrap"
+                        >
+                          <Plus size={14} className="mr-1.5 shrink-0" />
+                          <span>Add Unit</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -770,13 +786,20 @@ export function InventoryPage() {
                               <TableCell className="text-right pr-6">
                                 {isAdmin ? (
                                   <ActionMenu actions={[
+                                    { label: 'Cost Sheet & Quotation', icon: FileSpreadsheet, onClick: () => setSelectedUnitForCostSheet(unit) },
+                                    { label: 'Demand Letter', icon: FileText, onClick: () => setSelectedUnitForCostSheet(unit) },
                                     { label: 'Edit Details', icon: Pencil, onClick: () => handleEditUnit(unit) },
                                     { label: 'Delete', icon: Trash2, variant: 'danger', onClick: () => handleDeleteUnit(unit._id) }
                                   ]} />
                                 ) : (
-                                  <Button variant="ghost" size="sm" onClick={() => setSelectedUnitForDetails(unit)}>
-                                    View Specifications
-                                  </Button>
+                                  <div className="flex items-center justify-end gap-1">
+                                    <Button variant="outline" size="sm" onClick={() => setSelectedUnitForCostSheet(unit)} className="text-xs flex items-center gap-1 text-emerald-600 border-emerald-500/30">
+                                      <FileSpreadsheet className="w-3.5 h-3.5" /> Cost Sheet
+                                    </Button>
+                                    <Button variant="ghost" size="sm" onClick={() => setSelectedUnitForDetails(unit)}>
+                                      Specs
+                                    </Button>
+                                  </div>
                                 )}
                               </TableCell>
                             </TableRow>
@@ -1304,6 +1327,16 @@ export function InventoryPage() {
           )}
         </div>
       </Modal>
+
+      {/* Builder Cost Sheet & Demand Letter Modal */}
+      {selectedUnitForCostSheet && (
+        <UnitCostSheetModal
+          isOpen={!!selectedUnitForCostSheet}
+          onClose={() => setSelectedUnitForCostSheet(null)}
+          unit={selectedUnitForCostSheet}
+          project={selectedProject}
+        />
+      )}
     </div>
   );
 }

@@ -1,13 +1,74 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
 import { syncConvertedLeadsForTenant } from '../services/leadToSale.js';
+import { getEffectivePermissions, isPlatformRole, normalizeRole } from '../middleware/auth.js';
 
 const router = Router();
+
+/**
+ * Resolves Sales Visibility Scope ('none' | 'self' | 'team' | 'overall')
+ */
+export async function resolveSalesAccessScope(req, tenantId) {
+  if (!req.user) {
+    return { scope: 'overall', canViewAll: true, userId: null };
+  }
+
+  const isPlatform = isPlatformRole(req.user);
+  const normalizedRole = normalizeRole(req.user.role || '');
+  if (isPlatform || ['platform_admin', 'super_admin'].includes(normalizedRole)) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  const perms = await getEffectivePermissions(req.user);
+  if (perms?.is_admin) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  const salesConfig = perms?.modules?.sales;
+  const perspective = salesConfig?.perspective || perms?.dashboard?.sales_view;
+
+  if (perspective === 'none') {
+    return { scope: 'none', canViewAll: false, userId: req.user.id };
+  }
+  if (perspective === 'self') {
+    return { scope: 'self', canViewAll: false, userId: req.user.id };
+  }
+  if (perspective === 'team') {
+    return { scope: 'team', canViewAll: false, userId: req.user.id };
+  }
+  if (perspective === 'overall') {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  // Heuristic fallback
+  const isExecutive = 
+    normalizedRole.includes('executive') || 
+    normalizedRole.includes('caller') || 
+    normalizedRole.includes('telecaller') ||
+    normalizedRole === 'sales_executive';
+
+  const isManager =
+    normalizedRole.includes('manager') ||
+    normalizedRole.includes('team_leader') ||
+    normalizedRole.includes('leader');
+
+  if (isExecutive) {
+    return { scope: 'self', canViewAll: false, userId: req.user.id };
+  }
+  if (isManager) {
+    return { scope: 'team', canViewAll: false, userId: req.user.id };
+  }
+  if (['admin', 'director', 'owner'].includes(normalizedRole)) {
+    return { scope: 'overall', canViewAll: true, userId: req.user.id };
+  }
+
+  return { scope: 'self', canViewAll: false, userId: req.user.id };
+}
 
 // 1. List Sales
 router.get('/', async (req, res) => {
   try {
-    const { tenant_id, executive_id, project_id, status } = req.query;
+    const { tenant_id, executive_id, project_id, status, scope } = req.query;
     if (!tenant_id) return res.status(400).json({ error: 'tenant_id required' });
 
     // Self-healing: automatically ensure every converted CRM lead has a Sale record
@@ -15,6 +76,12 @@ router.get('/', async (req, res) => {
       await syncConvertedLeadsForTenant(tenant_id);
     } catch (syncErr) {
       console.warn('Auto-sync converted leads warning:', syncErr.message);
+    }
+
+    const { scope: accessScope, canViewAll, userId } = await resolveSalesAccessScope(req, tenant_id);
+
+    if (accessScope === 'none') {
+      return res.json([]);
     }
 
     let sql = `
@@ -35,10 +102,32 @@ router.get('/', async (req, res) => {
     `;
     const params = [tenant_id];
 
-    if (executive_id && executive_id !== 'all') {
+    // Determine executive filtering (user-specific isolation)
+    if (!canViewAll) {
+      if (accessScope === 'self' && userId) {
+        params.push(userId);
+        sql += ` AND s.sales_executive_id = $${params.length}`;
+      } else if (accessScope === 'team' && userId) {
+        params.push(userId);
+        sql += ` AND (s.sales_executive_id = $${params.length} OR s.sales_executive_id IN (
+          WITH RECURSIVE subordinates AS (
+            SELECT id FROM profiles WHERE reporting_manager_id = $${params.length}
+            UNION ALL
+            SELECT p.id FROM profiles p INNER JOIN subordinates s ON p.reporting_manager_id = s.id
+          ) SELECT id FROM subordinates
+        ))`;
+      }
+    } else if (scope === 'my') {
+      // Privileged user explicitly filtering to their own sales
+      if (req.user?.id) {
+        params.push(req.user.id);
+        sql += ` AND s.sales_executive_id = $${params.length}`;
+      }
+    } else if (executive_id && executive_id !== 'all') {
       params.push(executive_id);
       sql += ` AND s.sales_executive_id = $${params.length}`;
     }
+
     if (project_id && project_id !== 'all') {
       params.push(project_id);
       sql += ` AND s.project_id = $${params.length}`;
@@ -58,10 +147,14 @@ router.get('/', async (req, res) => {
       const custEmail = r.lead_email || '';
       const projName = r.project_name || 'General Project';
       const execName = r.executive_name || 'Assigned Executive';
+      const parsedMetadata = typeof r.metadata === 'string'
+        ? (() => { try { return JSON.parse(r.metadata); } catch(e) { return {}; } })()
+        : (r.metadata || {});
 
       return {
         ...r,
         _id: r.id,
+        metadata: parsedMetadata,
         // Nested structure required by SalesPage, SalesDetailsModal & SalesFormModal
         customer: {
           name: custName,
@@ -95,8 +188,16 @@ router.get('/', async (req, res) => {
 // 1a. Sales Overview for Dashboards
 router.get('/overview', async (req, res) => {
   try {
-    const { tenant_id, executive_id, view = 'overall' } = req.query;
+    let { tenant_id, executive_id, view = 'overall' } = req.query;
     if (!tenant_id) return res.status(400).json({ error: 'tenant_id required' });
+
+    const { scope: accessScope, canViewAll, userId } = await resolveSalesAccessScope(req, tenant_id);
+
+    // If caller cannot view all sales, strictly force their scope and executive_id
+    if (!canViewAll) {
+      view = accessScope === 'team' ? 'team' : 'self';
+      executive_id = userId || executive_id;
+    }
 
     const now = new Date();
     const currentMonth = now.getMonth() + 1;
@@ -276,8 +377,16 @@ router.get('/overview', async (req, res) => {
 // 1b. Sales Analytics (Monthly breakdown for the year)
 router.get('/analytics', async (req, res) => {
   try {
-    const { tenant_id, executive_id, year } = req.query;
+    let { tenant_id, executive_id, year } = req.query;
     if (!tenant_id) return res.status(400).json({ error: 'tenant_id required' });
+
+    const callerRole = normalizeRole(req.user?.role || '');
+    const isPlatform = req.user ? isPlatformRole(req.user) : false;
+    const canViewAll = isPlatform || ['super_admin', 'admin', 'director', 'sales_manager'].includes(callerRole);
+
+    if (!canViewAll) {
+      executive_id = req.user?.id || executive_id;
+    }
 
     const targetYear = parseInt(year) || new Date().getFullYear();
     const startOfYear = `${targetYear}-01-01`;
@@ -387,6 +496,19 @@ router.get('/leaderboard', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const b = req.body;
+    const callerRole = normalizeRole(req.user?.role || '');
+    const isPlatform = req.user ? isPlatformRole(req.user) : false;
+    const canViewAll = isPlatform || ['super_admin', 'admin', 'director', 'sales_manager'].includes(callerRole);
+
+    // If caller cannot manage/reassign sales, ensure sale is recorded under their own executive ID
+    const effectiveExecutiveId = (!canViewAll || !b.sales_executive_id)
+      ? (req.user?.id || b.sales_executive_id)
+      : b.sales_executive_id;
+
+    const metadataJson = b.metadata
+      ? (typeof b.metadata === 'object' ? JSON.stringify(b.metadata) : b.metadata)
+      : '{}';
+
     const result = await query(
       `INSERT INTO sales
         (tenant_id, customer_id, project_id, sales_executive_id, team_leader_id,
@@ -396,15 +518,16 @@ router.post('/', async (req, res) => {
          occupation, company_name, annual_income, marital_status, nationality,
          address_house_no, address_street, address_city, address_state, address_pin_code,
          perm_address_house_no, perm_address_street, perm_address_city, perm_address_state, perm_address_pin_code,
-         co_applicant_name, co_applicant_relation, co_applicant_mobile, co_applicant_aadhaar)
+         co_applicant_name, co_applicant_relation, co_applicant_mobile, co_applicant_aadhaar,
+         metadata)
        VALUES
         ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
          $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
          $26, $27, $28, $29, $30, $31, $32, $33, $34, $35,
-         $36, $37, $38, $39)
+         $36, $37, $38, $39, $40)
        RETURNING *`,
       [
-        b.tenant_id, b.customer_id || null, b.project_id, b.sales_executive_id, b.team_leader_id || null,
+        b.tenant_id, b.customer_id || null, b.project_id, effectiveExecutiveId, b.team_leader_id || null,
         b.sale_date || new Date().toISOString().split('T')[0], b.property_type || null, b.unit_number || null,
         b.area_sqft || 0, b.rate_per_sqft || 0, b.base_price || 0, b.total_revenue || 0, b.booking_amount || 0,
         b.status || 'booked',
@@ -413,7 +536,8 @@ router.post('/', async (req, res) => {
         b.annual_income || null, b.marital_status || null, b.nationality || 'Indian',
         b.address_house_no || null, b.address_street || null, b.address_city || null, b.address_state || null, b.address_pin_code || null,
         b.perm_address_house_no || null, b.perm_address_street || null, b.perm_address_city || null, b.perm_address_state || null, b.perm_address_pin_code || null,
-        b.co_applicant_name || null, b.co_applicant_relation || null, b.co_applicant_mobile || null, b.co_applicant_aadhaar || null
+        b.co_applicant_name || null, b.co_applicant_relation || null, b.co_applicant_mobile || null, b.co_applicant_aadhaar || null,
+        metadataJson
       ]
     );
 
@@ -436,8 +560,13 @@ router.patch('/:id', async (req, res) => {
 
     for (const [k, v] of Object.entries(b)) {
       if (k !== 'id' && k !== '_id' && v !== undefined) {
-        fields.push(`${k} = $${idx++}`);
-        values.push(v);
+        if (k === 'metadata' && typeof v === 'object' && v !== null) {
+          fields.push(`${k} = $${idx++}`);
+          values.push(JSON.stringify(v));
+        } else {
+          fields.push(`${k} = $${idx++}`);
+          values.push(v);
+        }
       }
     }
 
@@ -477,13 +606,40 @@ router.patch('/:id', async (req, res) => {
 // 4. Payments for Sales
 router.get('/payments', async (req, res) => {
   try {
-    const { tenant_id, sale_id } = req.query;
+    const { tenant_id, sale_id, executive_id, scope } = req.query;
     let sql = 'SELECT * FROM payments WHERE tenant_id = $1';
     const params = [tenant_id];
 
     if (sale_id) {
       params.push(sale_id);
       sql += ` AND sale_id = $${params.length}`;
+    }
+
+    const { scope: accessScope, canViewAll, userId } = await resolveSalesAccessScope(req, tenant_id);
+
+    let effectiveExecId = executive_id;
+    if (!canViewAll) {
+      effectiveExecId = userId;
+    } else if (scope === 'my') {
+      effectiveExecId = req.user?.id;
+    }
+
+    if (!canViewAll && accessScope === 'team' && userId) {
+      params.push(userId);
+      sql += ` AND sale_id IN (
+        SELECT id FROM sales WHERE tenant_id = $1 AND (
+          sales_executive_id = $${params.length} OR sales_executive_id IN (
+            WITH RECURSIVE subordinates AS (
+              SELECT id FROM profiles WHERE reporting_manager_id = $${params.length}
+              UNION ALL
+              SELECT p.id FROM profiles p INNER JOIN subordinates s ON p.reporting_manager_id = s.id
+            ) SELECT id FROM subordinates
+          )
+        )
+      )`;
+    } else if (effectiveExecId && effectiveExecId !== 'all') {
+      params.push(effectiveExecId);
+      sql += ` AND sale_id IN (SELECT id FROM sales WHERE tenant_id = $1 AND sales_executive_id = $${params.length})`;
     }
 
     sql += ' ORDER BY payment_date DESC';

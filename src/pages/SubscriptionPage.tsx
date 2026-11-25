@@ -19,21 +19,58 @@ import {
   Globe,
   Mail,
   Phone,
-  MapPin
+  MapPin,
+  Sparkles,
+  ShieldCheck,
+  ArrowRight,
+  Users,
+  CheckCircle2,
+  FileText,
+  Lock,
+  Database
 } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ImageCropper } from '../components/ImageCropper';
 import { useToast } from '../contexts/ToastContext';
+import { UpgradeToProModal } from '../components/ui/UpgradeToProModal';
+import { loadImageAsDataUrl } from '../utils/export';
+
+// Helper to normalize amount from either paise (e.g. 150000) or rupees (e.g. 1500)
+function normalizeAmountInRupees(amount: any): number {
+  const num = Number(amount || 0);
+  if (num > 50000) return num / 100;
+  return num;
+}
+
+// Helper to convert number to English currency words for GST Tax Invoice
+function convertNumberToWords(amount: number): string {
+  const rounded = Math.round(amount);
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  function numToWords(n: number): string {
+    if (n === 0) return '';
+    if (n < 20) return ones[n] + ' ';
+    if (n < 100) return tens[Math.floor(n / 10)] + ' ' + (n % 10 !== 0 ? ones[n % 10] + ' ' : '');
+    if (n < 1000) return ones[Math.floor(n / 100)] + ' Hundred ' + (n % 100 !== 0 ? numToWords(n % 100) : '');
+    if (n < 100000) return numToWords(Math.floor(n / 1000)) + 'Thousand ' + (n % 1000 !== 0 ? numToWords(n % 1000) : '');
+    if (n < 10000000) return numToWords(Math.floor(n / 100000)) + 'Lakh ' + (n % 100000 !== 0 ? numToWords(n % 100000) : '');
+    return numToWords(Math.floor(n / 10000000)) + 'Crore ' + (n % 10000000 !== 0 ? numToWords(n % 10000000) : '');
+  }
+
+  const words = numToWords(rounded).trim();
+  return words ? `INR ${words} Only` : `INR ${rounded.toFixed(2)}`;
+}
 
 // Helper to resolve logo URL
 function LogoPreview({ storageId }: { storageId: string }) {
   const url = useQuery(api.files.getUrl, storageId.length > 20 ? { storageId: storageId as Id<"_storage"> } : "skip");
-  
+
   if (storageId.startsWith('http')) return <img src={storageId} alt="Logo" className="max-w-[85%] max-h-[85%] object-contain" />;
   if (!url) return <Building2 className="w-12 h-12 text-slate-300 dark:text-slate-700" />;
-  
+
   return <img src={url} alt="Logo" className="max-w-[85%] max-h-[85%] object-contain" />;
 }
 
@@ -52,9 +89,9 @@ export function SubscriptionPage() {
   const { tenant } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
-  
+
   // Backend queries
-  const billingHistory = useQuery(api.tenants.listBillingHistory, 
+  const billingHistory = useQuery(api.tenants.listBillingHistory,
     tenant?._id ? { tenant_id: tenant._id as Id<"tenants"> } : "skip"
   ) || [];
 
@@ -69,6 +106,7 @@ export function SubscriptionPage() {
     logo_url: ''
   });
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const initialLoadDone = useRef(false);
 
   // Backend mutations
@@ -83,19 +121,19 @@ export function SubscriptionPage() {
 
   // Sync profile form with tenant data on load
   useEffect(() => {
-     if (tenant && !initialLoadDone.current) {
-        const settings = tenant.settings as TenantSettings | undefined;
-        setProfileForm({
-          name: tenant.name || '',
-          address: settings?.company_profile?.address || '',
-          email: settings?.company_profile?.email || '',
-          phone: settings?.company_profile?.phone || '',
-          website: settings?.company_profile?.website || '',
-          tax_id: settings?.company_profile?.tax_id || '',
-          logo_url: settings?.company_profile?.logo_url || ''
-        });
-        initialLoadDone.current = true;
-     }
+    if (tenant && !initialLoadDone.current) {
+      const settings = tenant.settings as TenantSettings | undefined;
+      setProfileForm({
+        name: tenant.name || '',
+        address: settings?.company_profile?.address || '',
+        email: settings?.company_profile?.email || '',
+        phone: settings?.company_profile?.phone || '',
+        website: settings?.company_profile?.website || '',
+        tax_id: settings?.company_profile?.tax_id || '',
+        logo_url: settings?.company_profile?.logo_url || ''
+      });
+      initialLoadDone.current = true;
+    }
   }, [tenant]);
 
   const _daysRemaining = useMemo(() => {
@@ -128,7 +166,7 @@ export function SubscriptionPage() {
     if (!tenant?._id) return;
     setShowCropper(false);
     setIsUploadingLogo(true);
-    
+
     try {
       // 1. Generate upload URL
       const postUrl = await generateUploadUrl();
@@ -140,7 +178,7 @@ export function SubscriptionPage() {
         body: croppedBlob,
       });
       const { storageId } = await result.json();
-      
+
       setProfileForm(prev => ({ ...prev, logo_url: storageId }));
       toast.success('Logo cropped and ready to save!');
     } catch (error: any) {
@@ -151,135 +189,301 @@ export function SubscriptionPage() {
     }
   };
 
-  const generateInvoice = (record: any) => {
+  const generateInvoice = async (record: any) => {
     const doc = new jsPDF();
+    const pageHeight = doc.internal.pageSize.getHeight();
 
-    // Brand Colors
-    const primaryColor = '#4F46E5'; // Indigo 600
+    // Brand Palette
+    const navyColor = [15, 23, 42]; // Slate 900
+    const emeraldColor = [5, 150, 105]; // Emerald 600
+    const textDark = [51, 65, 85]; // Slate 700
+    const textMuted = [100, 116, 139]; // Slate 500
 
-    // Header
-    doc.setFontSize(24);
-    doc.setTextColor(primaryColor);
-    doc.text('TAX INVOICE', 14, 25);
+    // 1. Top Header with RealSalePro Official Brand Logo
+    try {
+      const logoData = await loadImageAsDataUrl('/images/RealSalePro_DarkLogo.png');
+      if (logoData) {
+        const logoW = 50;
+        const logoH = (logoData.height / logoData.width) * logoW;
+        doc.addImage(logoData.dataUrl, 'PNG', 14, 11, logoW, logoH);
+      } else {
+        doc.setFontSize(20);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+        doc.text('RealSalePro CRM', 14, 21);
+      }
+    } catch {
+      doc.setFontSize(20);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+      doc.text('RealSalePro CRM', 14, 21);
+    }
 
-    // --- Seller Details (Platform: SalesPro) ---
-    doc.setFontSize(14);
-    doc.setTextColor(0, 0, 0);
-    doc.text('SalesPro', 14, 40);
-    doc.setFontSize(10);
-    doc.setTextColor(100, 100, 100);
-    doc.text('Patna, Bihar', 14, 46);
-    doc.text('Email: support@realsalepro.com', 14, 52);
-    doc.text('Website: https://realsalepro.com', 14, 58);
-
-    // Invoice Details (Right Side)
-    doc.setFontSize(10);
-    doc.setTextColor(100, 100, 100);
-    const rightColX = 140;
-    doc.text(`Invoice Date: ${new Date(record.created_at || record._creationTime).toLocaleDateString()}`, rightColX, 40);
-    doc.text(`Invoice #: ${record._id?.slice(0, 8).toUpperCase()}`, rightColX, 46);
-    doc.text(`Payment ID: ${record.razorpay_payment_id}`, rightColX, 52);
-
-    // --- Bill To (Buyer: Tenant Company Profile) ---
-    const companyProfile = (tenant as any)?.settings?.company_profile;
-    const companyName = tenant?.name || 'Valued Customer';
-    const billToY = 75;
-
-    doc.setFontSize(10);
-    doc.setTextColor(primaryColor);
-    doc.text('BILL TO:', 14, billToY);
-
-    doc.setTextColor(0, 0, 0);
-    doc.setFontSize(11);
+    // Top Right INVOICE
+    doc.setFontSize(22);
     doc.setFont('helvetica', 'bold');
-    doc.text(companyName, 14, billToY + 6);
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text('INVOICE', 196, 20, { align: 'right' });
 
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(emeraldColor[0], emeraldColor[1], emeraldColor[2]);
+    doc.text('Original for Recipient • Subscription Billing', 196, 25.5, { align: 'right' });
+
+    // Decorative divider line
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.line(14, 29, 196, 29);
+
+    // 2. Supplier / Seller Details (Left) vs Invoice Details Box (Right)
+    const sellerY = 34;
+
+    // --- Supplier / Seller: Synergy Brand Architect (Brand: RealSalePro CRM) ---
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('SOLD BY / SUPPLIER:', 14, sellerY);
+
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text('Synergy Brand Architect', 14, sellerY + 5);
+
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(emeraldColor[0], emeraldColor[1], emeraldColor[2]);
+    doc.text('(Brand: RealSalePro CRM • SaaS Software)', 14, sellerY + 9.5);
+
+    doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    doc.text('Regd. Office: Patna, Bihar, India - 800001', 14, sellerY + 14);
+    doc.text('Email: billing@realsalepro.com | support@realsalepro.com', 14, sellerY + 18.5);
+    doc.text('Website: https://realsalepro.com', 14, sellerY + 23);
+
+    // --- Invoice Metadata Box (Right Side) ---
+    const invBoxX = 120;
+    const invBoxW = 76;
+    const invBoxH = 34;
+
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(invBoxX, sellerY - 2, invBoxW, invBoxH, 2, 2, 'F');
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(invBoxX, sellerY - 2, invBoxW, invBoxH, 2, 2, 'D');
+
+    const invDate = new Date(record.created_at || record._creationTime || Date.now()).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+    const invId = (record.id || record._id || 'INV').slice(0, 8).toUpperCase();
+    const paymentId = record.razorpay_payment_id || record.payment_id || 'pay_online';
+
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text(`Invoice #: INV-${invId}`, invBoxX + 4, sellerY + 3.5);
+
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    doc.text(`Invoice Date: ${invDate}`, invBoxX + 4, sellerY + 9);
+    doc.text('Payment Mode: Online (UPI / Card / NetBanking)', invBoxX + 4, sellerY + 14);
+    doc.text(`Payment ID: ${paymentId}`, invBoxX + 4, sellerY + 19);
+
+    // Status Paid pill
+    doc.setFillColor(209, 250, 229); // emerald 100
+    doc.roundedRect(invBoxX + 4, sellerY + 23, 26, 5, 1, 1, 'F');
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(6, 95, 70); // emerald 800
+    doc.text('STATUS: PAID', invBoxX + 6.5, sellerY + 26.8);
+
+    // 3. Customer / Bill To Box
+    const companyProfile = (tenant as any)?.settings?.company_profile;
+    const companyName = profileForm.name || tenant?.name || 'Valued Customer';
+    const address = profileForm.address || companyProfile?.address || '';
+    const email = profileForm.email || companyProfile?.email || (tenant as any)?.email || '';
+    const phone = profileForm.phone || companyProfile?.phone || '';
+
+    // Clean plan name (strip raw gateway texts like "via Razorpay", "(monthly)")
+    let cleanPlanName = 'RealSalePro Pro Plan';
+    if (record.description) {
+      cleanPlanName = record.description
+        .replace(/via\s+razorpay/gi, '')
+        .replace(/\(monthly\)/gi, '')
+        .replace(/\(yearly\)/gi, '')
+        .trim();
+      if (!cleanPlanName || cleanPlanName.toLowerCase() === 'subscription') {
+        cleanPlanName = 'RealSalePro Pro Plan';
+      }
+    }
+
+    const billBoxY = 72;
+    const billBoxH = 26;
+
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, billBoxY, 182, billBoxH, 2, 2, 'F');
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(14, billBoxY, 182, billBoxH, 2, 2, 'D');
+
+    // Left Bill To Details
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('BILLED TO (CUSTOMER):', 18, billBoxY + 5);
+
     doc.setFontSize(10);
-    doc.setTextColor(100, 100, 100);
-    
-    let currentBillToY = billToY + 11;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text(companyName, 18, billBoxY + 10.5);
 
-    if (companyProfile?.address) {
-      doc.text(companyProfile.address, 14, currentBillToY);
-      currentBillToY += 5;
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    if (address) {
+      doc.text(address.length > 55 ? `${address.slice(0, 52)}...` : address, 18, billBoxY + 15.5);
+    }
+    const contactParts = [];
+    if (email) contactParts.push(email);
+    if (phone) contactParts.push(phone);
+    if (contactParts.length > 0) {
+      doc.text(contactParts.join(' | '), 18, billBoxY + 20.5);
     }
 
-    const contactInfo = [];
-    if (companyProfile?.email) contactInfo.push(companyProfile.email);
-    if (companyProfile?.phone) contactInfo.push(companyProfile.phone);
-    if (contactInfo.length > 0) {
-      doc.text(contactInfo.join(' | '), 14, currentBillToY);
-      currentBillToY += 5;
-    }
+    // Right Bill To Details (Plan Details)
+    const custRightX = 115;
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('PLAN & BILLING DETAILS:', custRightX, billBoxY + 5);
 
-    if (companyProfile?.website) {
-      doc.text(companyProfile.website, 14, currentBillToY);
-      currentBillToY += 5;
-    }
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    doc.text(`Subscription Plan: ${cleanPlanName}`, custRightX, billBoxY + 10.5);
+    doc.text(`Billing Cycle: Monthly Subscription`, custRightX, billBoxY + 15.5);
+    doc.text(`Payment Status: Paid in Full (Online)`, custRightX, billBoxY + 20.5);
 
-    if (companyProfile?.tax_id) {
-      doc.text(`GSTIN: ${companyProfile.tax_id}`, 14, currentBillToY);
-    } else if ((tenant as any)?.email) {
-      doc.text((tenant as any).email, 14, currentBillToY);
-    }
+    // 4. Line Items Table
+    const totalAmount = normalizeAmountInRupees(record.amount);
 
-    // Calculations
-    const totalAmount = record.amount / 100; // Convert paise to rupees
-    const baseAmount = totalAmount / 1.18;
-    const gstAmount = totalAmount - baseAmount;
-
-    // Table
     autoTable(doc, {
-      startY: billToY + 25,
-      head: [['Description', 'Base Amount', 'GST (18%)', 'Total']],
+      startY: 102,
+      head: [['#', 'Item Description', 'Billing Cycle', 'Qty', 'Unit Price', 'Total Amount']],
       body: [
         [
-          record.description || 'Subscription Plan',
-          `INR ${baseAmount.toFixed(2)}`,
-          `INR ${gstAmount.toFixed(2)}`,
+          '1',
+          `${cleanPlanName} Subscription\n• Real Estate Cloud CRM Platform Access & Features`,
+          'Monthly',
+          '1',
+          `INR ${totalAmount.toFixed(2)}`,
           `INR ${totalAmount.toFixed(2)}`
         ],
       ],
       theme: 'grid',
-      headStyles: { fillColor: [79, 70, 229] }, // Indigo 600
-      styles: { fontSize: 10, cellPadding: 5 },
+      headStyles: {
+        fillColor: [15, 23, 42],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 8,
+        cellPadding: 4,
+      },
+      styles: {
+        fontSize: 8,
+        cellPadding: 4,
+        textColor: [51, 65, 85],
+      },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 12 },
+        1: { cellWidth: 90 },
+        2: { halign: 'center', cellWidth: 26 },
+        3: { halign: 'center', cellWidth: 14 },
+        4: { halign: 'right', cellWidth: 20 },
+        5: { halign: 'right', cellWidth: 20 },
+      },
     });
 
-    // Total Section
     // @ts-expect-error - lastAutoTable exists on jsPDF instance
-    const finalY = doc.lastAutoTable.finalY + 10;
+    const finalY = doc.lastAutoTable.finalY + 8;
 
-    doc.setFontSize(10);
-    doc.setTextColor(100, 100, 100);
-    doc.text('Subtotal:', 130, finalY);
-    doc.text('IGST (18%):', 130, finalY + 6);
-
-    doc.setFontSize(12);
-    doc.setTextColor(0, 0, 0);
+    // 5. Amount in Words & Summary
+    // Left: Words & Note
+    doc.setFontSize(7.5);
     doc.setFont('helvetica', 'bold');
-    doc.text('Grand Total:', 130, finalY + 14);
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('TOTAL AMOUNT IN WORDS:', 14, finalY);
 
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    // Align values to the right margin (approx 195mm for A4)
-    doc.text(`INR ${baseAmount.toFixed(2)}`, 195, finalY, { align: 'right' });
-    doc.text(`INR ${gstAmount.toFixed(2)}`, 195, finalY + 6, { align: 'right' });
-
-    doc.setFontSize(12);
+    doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(primaryColor);
-    doc.text(`INR ${totalAmount.toFixed(2)}`, 195, finalY + 14, { align: 'right' });
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    const wordsLines = doc.splitTextToSize(convertNumberToWords(totalAmount), 108);
+    doc.text(wordsLines, 14, finalY + 5);
 
-    // Footer
-    doc.setFontSize(9);
-    doc.setTextColor(150, 150, 150);
+    doc.setFontSize(7);
     doc.setFont('helvetica', 'normal');
-    const pageHeight = doc.internal.pageSize.height;
-    doc.text('This is a computer generated invoice and does not require a signature.', 14, pageHeight - 20);
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('Payment received in full. Thank you for choosing RealSalePro CRM.', 14, finalY + 12);
 
-    // Save
-    doc.save(`Invoice_${record._id?.slice(0, 8)}.pdf`);
+    // Right: Calculation Summary
+    const sumX = 132;
+    const valX = 196;
+    let curSumY = finalY;
+
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    doc.text('Subtotal:', sumX, curSumY);
+    doc.text(`INR ${totalAmount.toFixed(2)}`, valX, curSumY, { align: 'right' });
+    curSumY += 6;
+
+    // Grand Total Highlight Box
+    doc.setFillColor(236, 253, 245); // emerald 50
+    doc.roundedRect(sumX - 2, curSumY - 4.5, 66, 9.5, 1.5, 1.5, 'F');
+    doc.setDrawColor(16, 185, 129); // emerald 500
+    doc.roundedRect(sumX - 2, curSumY - 4.5, 66, 9.5, 1.5, 1.5, 'D');
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text('Total Paid:', sumX + 2, curSumY + 2);
+
+    doc.setTextColor(5, 150, 105); // emerald 600
+    doc.text(`INR ${totalAmount.toFixed(2)}`, valX - 2, curSumY + 2, { align: 'right' });
+
+    // 6. Footer & Signatory Block
+    const footerY = pageHeight - 30;
+
+    doc.setDrawColor(226, 232, 240);
+    doc.line(14, footerY, 196, footerY);
+
+    // Terms / Declaration
+    doc.setFontSize(6.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('Terms & Conditions:', 14, footerY + 4.5);
+    doc.text('1. All software subscriptions and CRM services are delivered digitally via cloud infrastructure.', 14, footerY + 8);
+    doc.text('2. This is an authentic computer-generated digital invoice and does not require a physical signature.', 14, footerY + 11.5);
+    doc.text('3. Secured digital payment verified & confirmed.', 14, footerY + 15);
+
+    // Signatory
+    const sigX = 145;
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(navyColor[0], navyColor[1], navyColor[2]);
+    doc.text('For Synergy Brand Architect', sigX, footerY + 4.5);
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(emeraldColor[0], emeraldColor[1], emeraldColor[2]);
+    doc.text('(Brand: RealSalePro CRM)', sigX, footerY + 8.5);
+
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'italic');
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text('Authorized Signatory / Accounts Dept', sigX, footerY + 19);
+
+    // Save PDF
+    doc.save(`Invoice_RealSalePro_${invId}.pdf`);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -325,37 +529,12 @@ export function SubscriptionPage() {
   }
 
   const isPro = tenant.plan_tier === 'pro';
-  const isActive = tenant.subscription_status === 'active';
-
-  const planFeatures = isPro ? [
-    'All Pro Features Included',
-    'Up to 2,00,000 Leads Limit',
-    'Lead Deletion Enabled',
-    'Unlimited Users',
-    'Real-time Analytics',
-    'Priority Email Support',
-    'Full CRM Module Access',
-    'Lead Management',
-    'Sales Tracking',
-    'Custom Reports'
-  ] : [
-    'All Pro Features Included',
-    'Up to 2,00,000 Leads (1,000 Max for Free Plan)',
-    'Up to 5 Users (Unlimited for Pro)',
-    'Real-time Analytics',
-    'Standard Email Support',
-    'Full CRM Module Access',
-    'Lead Management',
-    'Sales Tracking',
-    'Custom Reports'
-  ];
 
   // Calculate generic next billing date if not in DB
   const getNextBillingDate = () => {
     if (tenant.next_billing_date) return new Date(tenant.next_billing_date);
 
     // Fallback based on last update or creation
-    // This is just for display if real data is missing
     const baseDate = new Date();
     if (tenant.billing_cycle === 'yearly') {
       return new Date(baseDate.setFullYear(baseDate.getFullYear() + 1));
@@ -366,7 +545,16 @@ export function SubscriptionPage() {
     }
   };
 
+  const billingCycleLabel = tenant.billing_cycle === 'yearly' ? 'Yearly' : tenant.billing_cycle === 'semi_annual' ? 'Every 6 Months' : 'Monthly';
   const billingAmount = tenant.billing_cycle === 'yearly' ? 12000 : tenant.billing_cycle === 'semi_annual' ? 7200 : 1500;
+  const nextBillingDateObj = tenant.next_billing_date ? new Date(tenant.next_billing_date) : null;
+  const formattedRenewalDate = nextBillingDateObj
+    ? nextBillingDateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+    : getNextBillingDate().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  const leadsCount = Number((tenant as any)?.leads_count || 0);
+  const maxLeads = isPro ? 200000 : 1000;
+  const leadsPercent = Math.min(100, Math.round((leadsCount / maxLeads) * 100));
+  const remainingLeads = Math.max(0, maxLeads - leadsCount);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0E1A15] py-8 transition-colors duration-300">
@@ -375,35 +563,43 @@ export function SubscriptionPage() {
         {/* Header Section */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-              Settings & Subscription
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Settings &amp; Subscription
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 text-lg">
-              Manage your company profile and subscription details
+            <p className="text-slate-500 dark:text-slate-400 mt-1 text-sm sm:text-base">
+              Manage your workspace subscription, billing cycle, usage quotas, and tax invoices.
             </p>
           </div>
           <div className="flex items-center gap-3">
             <div className="flex bg-white dark:bg-surface-dark p-1 rounded-xl border border-slate-200 dark:border-white/10 shadow-sm">
               <button
                 onClick={() => setActiveTab('subscription')}
-                className={`px-4 py-2 rounded-lg text-sm font-bold transition-all ${activeTab === 'subscription' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-white/5'}`}
+                className={`px-4 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${activeTab === 'subscription' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-white/5'}`}
               >
-                Subscription
+                Subscription &amp; Billing
               </button>
               <button
                 onClick={() => setActiveTab('profile')}
-                className={`px-4 py-2 rounded-lg text-sm font-bold transition-all ${activeTab === 'profile' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-white/5'}`}
+                className={`px-4 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${activeTab === 'profile' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-white/5'}`}
               >
                 Company Profile
               </button>
             </div>
-            {!isActive && (
+            {!isPro ? (
               <button
-                onClick={() => navigate('/pricing')}
-                className="bg-gradient-to-r from-[#00E576] to-[#00C853] text-[#0A1C37] hover:from-[#00C853] hover:to-[#00B048] px-4 py-2 rounded-lg text-sm font-bold shadow-md hover:shadow-lg transition-all flex items-center gap-1.5 shrink-0"
+                onClick={() => setShowUpgradeModal(true)}
+                className="bg-gradient-to-r from-[#00E576] to-[#00C853] text-[#0A1C37] hover:from-[#00C853] hover:to-[#00B048] px-5 py-2.5 rounded-xl text-sm font-extrabold shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/35 transition-all flex items-center gap-2 shrink-0 cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
               >
-                <Zap className="w-4 h-4" />
-                Upgrade
+                <Zap className="w-4 h-4 fill-current text-[#0A1C37]" />
+                <span>Upgrade to Pro</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowUpgradeModal(true)}
+                className="bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-700 dark:text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer border border-slate-200 dark:border-white/10"
+              >
+                <Zap className="w-4 h-4 text-emerald-500" />
+                <span>Change Plan / Cycle</span>
               </button>
             )}
           </div>
@@ -421,7 +617,7 @@ export function SubscriptionPage() {
                   <p className="text-sm text-slate-500 dark:text-slate-400">Update your business information for invoices and documents</p>
                 </div>
               </div>
-              
+
               <form onSubmit={handleSaveProfile} className="p-8 space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="space-y-2">
@@ -437,7 +633,7 @@ export function SubscriptionPage() {
                       placeholder="e.g., Acme Corporation"
                     />
                   </div>
-                  
+
                   <div className="space-y-2">
                     <label className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
                       <Globe className="w-4 h-4" /> Website
@@ -450,7 +646,7 @@ export function SubscriptionPage() {
                       placeholder="e.g., https://www.acme.com"
                     />
                   </div>
-                  
+
                   <div className="space-y-2">
                     <label className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
                       <Mail className="w-4 h-4" /> Business Email
@@ -464,7 +660,7 @@ export function SubscriptionPage() {
                       placeholder="e.g., contact@acme.com"
                     />
                   </div>
-                  
+
                   <div className="space-y-2">
                     <label className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
                       <Phone className="w-4 h-4" /> Phone Number
@@ -507,7 +703,7 @@ export function SubscriptionPage() {
                         ) : (
                           <Building2 className="w-12 h-12 text-slate-300 dark:text-slate-700" />
                         )}
-                        
+
                         {/* Safe Zone Overlay */}
                         <div className="absolute inset-0 pointer-events-none border border-[#10B981]/20 border-dashed m-3 rounded" title="Safe Zone: Keep your logo inside this area for best results on bills." />
                       </div>
@@ -539,13 +735,13 @@ export function SubscriptionPage() {
                           className="flex items-center gap-2 px-5 py-2.5 bg-white dark:bg-surface-dark border border-slate-200 dark:border-white/10 rounded-xl text-sm font-bold text-slate-700 dark:text-white hover:bg-slate-50 dark:hover:bg-white/5 transition-all shadow-sm active:scale-95"
                         >
                           {isUploadingLogo ? (
-                             <Loader2 className="w-4 h-4 animate-spin" />
+                            <Loader2 className="w-4 h-4 animate-spin" />
                           ) : (
-                             <Upload size={18} />
+                            <Upload size={18} />
                           )}
                           {profileForm.logo_url ? 'Change Logo' : 'Upload Logo'}
                         </button>
-                        
+
                         {profileForm.logo_url && (
                           <button
                             type="button"
@@ -579,7 +775,7 @@ export function SubscriptionPage() {
                   <button
                     type="submit"
                     disabled={isSavingProfile}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-8 py-3 rounded-xl font-bold transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-8 py-3 rounded-xl font-bold transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {isSavingProfile ? (
                       <Loader2 className="w-5 h-5 animate-spin" />
@@ -593,189 +789,483 @@ export function SubscriptionPage() {
             </div>
           </div>
         ) : (
-          <>
-            {/* Status Dashboard Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-fadeIn">
+          <div className="space-y-8 animate-fadeIn">
+            {/* 1. Hero Plan Banner */}
+            {!isPro ? (
+              <div className="relative rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0A1C37] via-[#0E2544] to-[#0A1C37] text-white border border-emerald-500/20 shadow-xl overflow-hidden">
+                <div className="absolute top-0 right-0 w-80 h-80 bg-[#00E576]/15 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20" />
+                <div className="absolute bottom-0 left-1/3 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
 
-          {/* Card 1: Current Plan */}
-          <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden group">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-50 dark:bg-indigo-900/20 rounded-full -mr-16 -mt-16 transition-transform group-hover:scale-110"></div>
-            <div className="relative z-10">
-              <div className="flex justify-between items-start mb-4">
-                <div className="p-3 bg-indigo-100 dark:bg-indigo-500/20 rounded-xl text-indigo-600 dark:text-indigo-400">
-                  <Shield className="w-6 h-6" />
-                </div>
-                <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
-                  Active
-                </span>
-              </div>
-              <h3 className="text-slate-500 dark:text-gray-400 font-medium text-sm uppercase tracking-wider mb-1">
-                Current Plan
-              </h3>
-              <div className="text-2xl font-bold text-slate-900 dark:text-white mb-2">
-                {isPro ? 'Pro Plan' : 'Free Forever Plan'}
-              </div>
-              <div className="text-sm text-slate-600 dark:text-gray-400">
-                {isPro
-                  ? `Billed ${tenant.billing_cycle === 'yearly' ? 'Yearly' : tenant.billing_cycle === 'semi_annual' ? 'Every 6 Months' : 'Monthly'}`
-                  : 'Manage up to 1,000 leads'
-                }
-              </div>
-            </div>
-          </div>
+                <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+                  <div className="space-y-4 max-w-2xl">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-white/10 text-white backdrop-blur-md border border-white/10">
+                        <Shield className="w-3.5 h-3.5 text-slate-300" />
+                        Free Forever Plan
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                        ● Active Workspace
+                      </span>
+                    </div>
 
-          {/* Card 2: Billing Status */}
-          <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden group">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-50 dark:bg-emerald-900/20 rounded-full -mr-16 -mt-16 transition-transform group-hover:scale-110"></div>
-            <div className="relative z-10">
-              <div className="flex justify-between items-start mb-4">
-                <div className="p-3 bg-emerald-100 dark:bg-emerald-500/20 rounded-xl text-emerald-600 dark:text-emerald-400">
-                  <CreditCard className="w-6 h-6" />
-                </div>
-              </div>
-              <h3 className="text-slate-500 dark:text-gray-400 font-medium text-sm uppercase tracking-wider mb-1">
-                Upcoming Invoice
-              </h3>
-              <div className="text-2xl font-bold text-slate-900 dark:text-white mb-2">
-                {isPro ? formatCurrency(billingAmount) : '₹0'}
-              </div>
-              <div className="text-sm text-slate-600 dark:text-gray-400 flex items-center gap-2">
-                <Calendar className="w-4 h-4" />
-                <span>
-                  {isPro 
-                    ? `Renewing on ${getNextBillingDate().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` 
-                    : 'No upcoming renewals'}
-                </span>
-              </div>
-            </div>
-          </div>
+                    <div>
+                      <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                        Unlock Full CRM Scale with <span className="bg-gradient-to-r from-[#00E576] to-[#69F0AE] bg-clip-text text-transparent">Pro Plan</span>
+                      </h2>
+                      <p className="text-slate-300 text-sm sm:text-base mt-2 leading-relaxed">
+                        You are currently on the Free Starter plan (capped at 1,000 leads). Upgrade your workspace to unlock 2,00,000 leads storage, unlimited team accounts, AI Sales Copilot, automated Meta webhooks, and priority WhatsApp support.
+                      </p>
+                    </div>
 
-          {/* Card 3: Usage / Stats */}
-          <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden group">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-blue-50 dark:bg-blue-900/20 rounded-full -mr-16 -mt-16 transition-transform group-hover:scale-110"></div>
-            <div className="relative z-10">
-              <div className="flex justify-between items-start mb-4">
-                <div className="p-3 bg-blue-100 dark:bg-blue-500/20 rounded-xl text-blue-600 dark:text-blue-400">
-                  <Zap className="w-6 h-6" />
-                </div>
-              </div>
-              <h3 className="text-slate-500 dark:text-gray-400 font-medium text-sm uppercase tracking-wider mb-1">
-                Leads Managed
-              </h3>
-              <div className="text-2xl font-bold text-slate-900 dark:text-white mb-2">
-                {((tenant as any).leads_count || 0).toLocaleString()} / {isPro ? '2,00,000' : '1,000'}
-              </div>
-              <div className="text-sm text-slate-600 dark:text-gray-400">
-                {isPro ? 'Upgrade custom for more limits' : 'Upgrade to Pro for more leads'}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Plan Features List */}
-          <div className="lg:col-span-1 bg-white dark:bg-surface-dark rounded-2xl border border-slate-200 dark:border-white/10 p-6 h-fit">
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-6 flex items-center gap-2">
-              <Check className="w-5 h-5 text-green-500" />
-              Included in your plan
-            </h3>
-            <ul className="space-y-4">
-              {planFeatures.map((feature) => (
-                <li key={feature} className="flex items-start gap-3 text-sm">
-                  <div className="mt-0.5 w-5 h-5 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center flex-shrink-0">
-                    <Check className="w-3 h-3 text-green-600 dark:text-green-400" />
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                      <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200">
+                        <Zap className="w-4 h-4 text-[#00E576] shrink-0" />
+                        <span>2,00,000 Leads</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200">
+                        <Users className="w-4 h-4 text-[#00E576] shrink-0" />
+                        <span>Unlimited Users</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200">
+                        <Sparkles className="w-4 h-4 text-[#00E576] shrink-0" />
+                        <span>AI Sales Copilot</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200">
+                        <ShieldCheck className="w-4 h-4 text-[#00E576] shrink-0" />
+                        <span>Live Meta Sync</span>
+                      </div>
+                    </div>
                   </div>
-                  <span className="text-slate-600 dark:text-slate-300 font-medium">{feature}</span>
-                </li>
-              ))}
-            </ul>
-            {!isPro && (
-              <div className="mt-8 p-4 bg-indigo-50 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800">
-                <h4 className="font-semibold text-indigo-900 dark:text-indigo-300 text-sm mb-2">Upgrade to Pro for more leads &amp; users</h4>
-                <p className="text-xs text-indigo-700 dark:text-indigo-400 mb-3">
-                  Manage up to 2,00,000 leads and unlock unlimited team users. Upgrade now.
-                </p>
-                <button onClick={() => navigate('/pricing')} className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline">
-                  View Plans →
-                </button>
+
+                  <div className="w-full lg:w-auto shrink-0 bg-white/10 backdrop-blur-xl border border-white/15 rounded-2xl p-5 sm:p-6 text-center lg:text-left flex flex-col justify-between space-y-4">
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
+                        Starting from
+                      </span>
+                      <div className="flex items-baseline justify-center lg:justify-start gap-1.5">
+                        <span className="text-3xl sm:text-4xl font-extrabold text-white">₹1,000</span>
+                        <span className="text-sm text-slate-300 font-medium">/ mo</span>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        ₹12,000 billed yearly (Save 33%) • Or ₹1,500/mo
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={() => setShowUpgradeModal(true)}
+                      className="w-full py-3.5 px-6 rounded-xl bg-gradient-to-r from-[#00E576] to-[#00C853] hover:from-[#00C853] hover:to-[#00B048] text-[#0A1C37] font-extrabold text-sm shadow-xl shadow-emerald-500/30 hover:shadow-emerald-500/40 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 group"
+                    >
+                      <span>Upgrade to Pro Now</span>
+                      <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+                    </button>
+
+                    <div className="flex items-center justify-center lg:justify-start gap-1.5 text-[11px] text-slate-400">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>Instant In-App Activation • Razorpay Secured</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="relative rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#062417] via-[#0A3622] to-[#062417] text-white border border-emerald-500/30 shadow-xl overflow-hidden">
+                <div className="absolute top-0 right-0 w-80 h-80 bg-[#00E576]/20 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20" />
+
+                <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+                  <div className="space-y-3 max-w-2xl">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 backdrop-blur-md">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                        PRO Workspace Active
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-400/20 text-emerald-300">
+                        ● Active Subscription
+                      </span>
+                    </div>
+
+                    <div>
+                      <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                        Workspace Active: <span className="text-[#00E576]">Pro Plan</span>
+                      </h2>
+                      <p className="text-emerald-100/90 text-sm sm:text-base mt-1 leading-relaxed">
+                        Your workspace is active with 2,00,000 leads quota, unlimited users, AI Copilot, and automated portal sync.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-emerald-200/90 pt-1">
+                      <span className="flex items-center gap-1.5 bg-black/20 px-3 py-1.5 rounded-lg border border-white/10">
+                        <CreditCard className="w-4 h-4 text-emerald-400" />
+                        Billed {billingCycleLabel} ({formatCurrency(billingAmount)})
+                      </span>
+                      <span className="flex items-center gap-1.5 bg-black/20 px-3 py-1.5 rounded-lg border border-white/10">
+                        <Calendar className="w-4 h-4 text-emerald-400" />
+                        Next Renewal: <strong className="text-white ml-0.5">{formattedRenewalDate}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="w-full lg:w-auto shrink-0 flex flex-col gap-2">
+                    <button
+                      onClick={() => setShowUpgradeModal(true)}
+                      className="py-3 px-6 rounded-xl bg-white/15 hover:bg-white/20 text-white font-bold text-sm border border-white/20 backdrop-blur-md transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+                    >
+                      <Zap className="w-4 h-4 text-emerald-400" />
+                      <span>Change Plan / Cycle</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Billing History Table */}
-          <div className="lg:col-span-2 bg-white dark:bg-surface-dark rounded-2xl border border-slate-200 dark:border-white/10 flex flex-col overflow-hidden">
-            <div className="p-6 border-b border-slate-100 dark:border-white/10 flex justify-between items-center">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-slate-400" />
-                Payment History
-              </h3>
-              <button className="text-sm text-indigo-600 dark:text-indigo-400 font-medium hover:underline">
-                Download All
-              </button>
+            {/* 2. Key Status Tiles */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {/* Tile 1: Plan Tier */}
+              <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="p-3 bg-indigo-50 dark:bg-indigo-500/10 rounded-xl text-indigo-600 dark:text-indigo-400">
+                      <Shield className="w-6 h-6" />
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${isPro ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
+                      {isPro ? 'Pro Active' : 'Free Active'}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                    Current Plan
+                  </p>
+                  <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                    {isPro ? 'Pro Workspace' : 'Free Forever Plan'}
+                  </h3>
+                </div>
+                <div className="pt-4 mt-4 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>{isPro ? `Billed ${billingCycleLabel}` : 'Free Starter Tier'}</span>
+                  {!isPro && (
+                    <button
+                      onClick={() => setShowUpgradeModal(true)}
+                      className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
+                    >
+                      Upgrade →
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Tile 2: Next Billing Date & Renewal */}
+              <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl text-emerald-600 dark:text-emerald-400">
+                      <Calendar className="w-6 h-6" />
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-xs font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-white/5">
+                      {isPro ? 'Auto-Renewal' : 'No Expiry'}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                    Next Billing Date
+                  </p>
+                  <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                    {isPro ? formattedRenewalDate : 'No Renewals'}
+                  </h3>
+                </div>
+                <div className="pt-4 mt-4 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Upcoming Amount</span>
+                  <span className="font-bold text-slate-900 dark:text-white text-sm">
+                    {isPro ? formatCurrency(billingAmount) : '₹0'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Tile 3: Leads Quota */}
+              <div className="bg-white dark:bg-surface-dark rounded-2xl p-6 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="p-3 bg-blue-50 dark:bg-blue-500/10 rounded-xl text-blue-600 dark:text-blue-400">
+                      <Database className="w-6 h-6" />
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${leadsPercent >= 90 ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400' : leadsPercent >= 75 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'}`}>
+                      {leadsPercent}% Used
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                    Leads Storage Limit
+                  </p>
+                  <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                    {leadsCount.toLocaleString('en-IN')} <span className="text-sm font-normal text-slate-400">/ {maxLeads.toLocaleString('en-IN')}</span>
+                  </h3>
+                </div>
+
+                <div className="pt-4 mt-4 border-t border-slate-100 dark:border-white/5 space-y-2">
+                  <div className="w-full bg-slate-100 dark:bg-white/10 h-2 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${leadsPercent >= 90 ? 'bg-rose-500' : leadsPercent >= 75 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                      style={{ width: `${Math.max(leadsPercent, 3)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span>{remainingLeads.toLocaleString('en-IN')} leads remaining</span>
+                    {!isPro && (
+                      <span className="text-indigo-600 dark:text-indigo-400 font-semibold cursor-pointer hover:underline" onClick={() => setShowUpgradeModal(true)}>
+                        Expand →
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div className="flex-1 overflow-auto">
-              {billingHistory.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
-                  <div className="w-16 h-16 bg-slate-50 dark:bg-slate-700 rounded-full flex items-center justify-center mb-4">
-                    <Receipt className="w-8 h-8 text-slate-300 dark:text-slate-500" />
-                  </div>
-                  <h4 className="text-slate-900 dark:text-white font-medium mb-1">No payment history yet</h4>
-                  <p className="text-slate-500 dark:text-slate-400 text-sm max-w-xs">
-                    Once you make a payment, your invoices and receipts will appear here.
+            {/* 3. Feature Capabilities Comparison Matrix */}
+            <div className="bg-white dark:bg-surface-dark rounded-3xl border border-slate-200 dark:border-white/10 overflow-hidden shadow-sm">
+              <div className="p-6 border-b border-slate-100 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-emerald-500" />
+                    Workspace Capabilities &amp; Limits
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Compare features available in your current plan vs Pro Plan.
                   </p>
                 </div>
-              ) : (
+                {!isPro && (
+                  <button
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="self-start sm:self-auto text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-3.5 py-1.5 rounded-lg border border-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-all cursor-pointer"
+                  >
+                    Unlock All Pro Features →
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-400 font-medium">
+                  <thead className="bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-400 text-xs font-bold uppercase tracking-wider">
                     <tr>
-                      <th className="px-6 py-4">Date</th>
-                      <th className="px-6 py-4">Description</th>
-                      <th className="px-6 py-4">Amount</th>
-                      <th className="px-6 py-4">Status</th>
-                      <th className="px-6 py-4 text-right">Invoice</th>
+                      <th className="w-5/12 px-6 py-4 text-left">Feature / Module</th>
+                      <th className="w-3/12 px-6 py-4 text-left">Free Forever Plan</th>
+                      <th className="w-4/12 px-6 py-4 text-left bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 border-l border-emerald-500/20">
+                        <div className="flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>Pro Plan (Recommended)</span>
+                        </div>
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-                    {billingHistory.map((record: any) => (
-                      <tr key={record._id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition-colors">
-                        <td className="px-6 py-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {new Date(record._creationTime).toLocaleDateString()}
-                        </td>
-                        <td className="px-6 py-4 text-slate-900 dark:text-white font-medium">
-                          {record.description || 'Pro Subscription'}
-                          <div className="text-xs text-slate-400 font-normal mt-0.5">{record.razorpay_payment_id}</div>
-                        </td>
-                        <td className="px-6 py-4 text-slate-600 dark:text-slate-300">
-                          {formatCurrency(record.amount / 100)}
-                        </td>
-                        <td className="px-6 py-4">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium capitalize 
-                            ${record.status === 'captured' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-300'}
-                          `}>
-                            {record.status}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-right">
-                          <button
-                            onClick={() => generateInvoice(record)}
-                            className="text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 p-2 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition-colors"
-                            title="Download Invoice"
-                          >
-                            <Download className="w-4 h-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        Leads Storage Capacity
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Total customer leads stored in your workspace</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-600 dark:text-slate-300 font-medium">1,000 Leads</td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>2,00,000 Leads (200x)</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        Team Member Accounts
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Admins, sales managers, telecallers, and executives</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-600 dark:text-slate-300 font-medium">Up to 5 Users</td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Unlimited Team Users</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        AI Sales Copilot
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">AI lead qualification, follow-up suggestions &amp; intelligence</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-400 font-medium">
+                        <span className="inline-flex items-center gap-1.5 text-slate-400 text-xs"><Lock className="w-3.5 h-3.5" /> Locked</span>
+                      </td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Unlimited AI Responses</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        Meta Ads &amp; Portal Integrations
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Facebook, Instagram, 99acres, Housing.com webhooks</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-600 dark:text-slate-300 font-medium">Basic / Manual</td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Automated Live Webhooks</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        WhatsApp Business API &amp; Automation
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Official Cloud API, automated lead welcome, 2-way live chat &amp; broadcasts</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-400 font-medium">
+                        <span className="inline-flex items-center gap-1.5 text-slate-400 text-xs"><Lock className="w-3.5 h-3.5" /> Locked (Pro Only)</span>
+                      </td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Full WhatsApp Suite Included</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        Bulk Data Export &amp; Lead Deletion
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Export to Excel/CSV and permanent lead cleanup</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-400 font-medium">Restricted</td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Full Admin Privileges</span>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-50/50 dark:hover:bg-white/5 transition-colors">
+                      <td className="px-6 py-4 font-semibold text-slate-900 dark:text-white">
+                        Customer &amp; Technical Support
+                        <p className="text-xs font-normal text-slate-500 dark:text-slate-400">Response time and support channels</p>
+                      </td>
+                      <td className="px-6 py-4 text-left text-slate-600 dark:text-slate-300 font-medium">Standard Email</td>
+                      <td className="px-6 py-4 text-left bg-emerald-50/30 dark:bg-emerald-950/15 border-l border-emerald-500/10">
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Dedicated WhatsApp &amp; Priority</span>
+                        </div>
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
+              </div>
+
+              {!isPro && (
+                <div className="p-4 bg-slate-50 dark:bg-white/5 border-t border-slate-100 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+                  <span className="text-xs text-slate-600 dark:text-slate-300">
+                    Ready to empower your team? Upgrade starts at just <strong>₹1,000 / month</strong>.
+                  </span>
+                  <button
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#00E576] to-[#00C853] hover:from-[#00C853] hover:to-[#00B048] text-[#0A1C37] font-bold text-xs shadow-md transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Zap className="w-3.5 h-3.5 fill-current" />
+                    <span>Upgrade Workspace Now</span>
+                  </button>
+                </div>
               )}
             </div>
-          </div>
+
+            {/* 4. Billing History & Official Tax Invoices */}
+            <div className="bg-white dark:bg-surface-dark rounded-3xl border border-slate-200 dark:border-white/10 flex flex-col overflow-hidden shadow-sm">
+              <div className="p-6 border-b border-slate-100 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Receipt className="w-5 h-5 text-indigo-500" />
+                    Billing History &amp; Tax Invoices
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Official GST-compliant tax invoices for all subscription payments and renewals.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-x-auto">
+                {billingHistory.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-14 px-4 text-center">
+                    <div className="w-16 h-16 bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-2xl flex items-center justify-center mb-4 text-slate-400">
+                      <FileText className="w-8 h-8" />
+                    </div>
+                    <h4 className="text-slate-900 dark:text-white font-bold text-base mb-1">
+                      No invoices generated yet
+                    </h4>
+                    <p className="text-slate-500 dark:text-slate-400 text-xs max-w-sm mb-4 leading-relaxed">
+                      When you upgrade to Pro or renew your plan, official GST-compliant tax invoices will appear here for instant PDF download.
+                    </p>
+                    {!isPro && (
+                      <button
+                        onClick={() => setShowUpgradeModal(true)}
+                        className="px-4 py-2 bg-gradient-to-r from-[#00E576] to-[#00C853] text-[#0A1C37] rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition-all flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        Upgrade to Pro Plan
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-400 text-xs font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-6 py-4">Invoice # &amp; Date</th>
+                        <th className="px-6 py-4">Description</th>
+                        <th className="px-6 py-4">Payment Ref</th>
+                        <th className="px-6 py-4">Amount</th>
+                        <th className="px-6 py-4">Status</th>
+                        <th className="px-6 py-4 text-right">Tax Invoice</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {billingHistory.map((record: any) => {
+                        const invId = (record.id || record._id || 'INV').slice(0, 8).toUpperCase();
+                        const invDate = new Date(record.created_at || record._creationTime || Date.now()).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric'
+                        });
+                        const amountInRupees = normalizeAmountInRupees(record.amount);
+
+                        return (
+                          <tr key={record._id || record.id} className="hover:bg-slate-50/60 dark:hover:bg-white/5 transition-colors">
+                            <td className="px-6 py-4 whitespace-nowrap">
+                              <div className="font-bold text-slate-900 dark:text-white">#INV-{invId}</div>
+                              <div className="text-xs text-slate-400 mt-0.5">{invDate}</div>
+                            </td>
+                            <td className="px-6 py-4 font-medium text-slate-900 dark:text-white">
+                              {record.description || 'Pro Plan Subscription'}
+                            </td>
+                            <td className="px-6 py-4 text-slate-500 dark:text-slate-400 font-mono text-xs">
+                              {record.razorpay_payment_id || record.payment_id || 'pay_online'}
+                            </td>
+                            <td className="px-6 py-4 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                              ₹{amountInRupees.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-6 py-4">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400 capitalize">
+                                <CheckCircle2 className="w-3 h-3" />
+                                {record.status || 'Paid'}
+                              </span>
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <button
+                                onClick={() => generateInvoice(record)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 rounded-lg transition-colors cursor-pointer"
+                                title="Download PDF Tax Invoice"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>PDF</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             </div>
-          </>
+          </div>
         )}
       </div>
+
       {/* Cropper Modal */}
       {cropImageSrc && (
         <ImageCropper
@@ -786,10 +1276,18 @@ export function SubscriptionPage() {
           }}
           imageSrc={cropImageSrc}
           onCropComplete={handleCropComplete}
-          aspect={1} // Square works best for most logos, but we could make it 3:1 if user wants
+          aspect={1}
           cropShape="rect"
         />
       )}
+
+      {/* In-App Direct Upgrade Modal */}
+      <UpgradeToProModal
+        isOpen={showUpgradeModal}
+        onClose={() => setShowUpgradeModal(false)}
+        featureName="Pro Plan"
+        description="Upgrade your workspace directly via UPI or cards to unlock 2,00,000 leads, unlimited users, and AI Copilot."
+      />
     </div>
   );
 }

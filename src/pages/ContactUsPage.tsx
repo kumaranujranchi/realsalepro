@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Mail, Phone, MapPin, MessageSquare, Clock, Send, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { SEOHead } from '../components/seo/SEOHead';
 import { PublicShell, PublicHero } from '../components/public/PublicShell';
+import { recordLeadFormConsent } from '../lib/consentManager';
 
 const contactSchema = {
   "@context": "https://schema.org",
@@ -54,11 +56,28 @@ export function ContactUsPage() {
     company: '',
     message: ''
   });
+  const [agreedConsent, setAgreedConsent] = useState(false);
+  const [consentError, setConsentError] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.phone) return;
+    if (!agreedConsent) {
+      setConsentError(true);
+      return;
+    }
+    setConsentError(false);
+
+    // Record immutable lead consent proof under DPDP Act 2023
+    recordLeadFormConsent({
+      identifier: formData.phone,
+      name: formData.name,
+      purpose: 'Demo Request & WhatsApp Specialist Walkthrough',
+      noticeText:
+        'I consent to receiving a product walkthrough and follow-up communications on WhatsApp/Call from RealSalePro in compliance with DPDP Act, 2023.',
+    }).catch((err) => console.warn('[DPDP] Consent log warning:', err));
+
     const text = `Hi RealSalePro Team, my name is ${formData.name} from ${formData.company || 'Real Estate Company'}. Phone: ${formData.phone}. Query: ${formData.message || 'I would like a product demo and onboarding walkthrough.'}`;
     window.open(`https://wa.me/917079737773?text=${encodeURIComponent(text)}`, '_blank');
     setSubmitted(true);
@@ -215,6 +234,29 @@ export function ContactUsPage() {
                           placeholder="e.g. How does lead masking work? Can we sync our Meta ad forms and WhatsApp number?"
                           className="pp-input"
                         />
+                      </div>
+
+                      {/* DPDP Act 2023 Consent Checkbox */}
+                      <div>
+                        <label className="pp-checkbox" htmlFor="dpdp-contact-consent">
+                          <input
+                            id="dpdp-contact-consent"
+                            type="checkbox"
+                            checked={agreedConsent}
+                            onChange={(e) => {
+                              setAgreedConsent(e.target.checked);
+                              if (e.target.checked) setConsentError(false);
+                            }}
+                          />
+                          <span>
+                            I consent to receiving property CRM walkthroughs and follow-up communications on WhatsApp/Call in accordance with the{' '}
+                            <Link to="/privacy" target="_blank">Privacy Policy</Link>{' '}
+                            and <strong>DPDP Act, 2023</strong>.
+                          </span>
+                        </label>
+                        {consentError && (
+                          <p className="pp-error" role="alert">* Please check the consent box to proceed.</p>
+                        )}
                       </div>
 
                       <button type="submit" className="btn btn--primary btn--block pp-btn-wrap">

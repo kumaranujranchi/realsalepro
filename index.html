@@ -3,6 +3,21 @@
 
 <head>
   <meta charset="UTF-8" />
+  <!-- Google Tag Manager with DPDP Act (India) Consent Mode v2 Default Gating -->
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    // DPDP Act Compliance: Non-essential storage strictly defaulted to 'denied' prior to user consent
+    gtag('consent', 'default', {
+      'analytics_storage': 'denied',
+      'ad_storage': 'denied',
+      'ad_user_data': 'denied',
+      'ad_personalization': 'denied'
+    });
+    gtag('js', new Date());
+  </script>
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-N8CF78Z3"></script>
+  <!-- End Google Tag Manager -->
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="icon" type="image/png" href="/images/RealSalePro_Favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -36,7 +51,11 @@
     // Instant SPA / Landing Guard:
     try {
       var p = window.location.pathname || '';
-      if (p && p !== '/' && p !== '/index.html') {
+      var isCapacitor = !!(
+        (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) ||
+        window.location.protocol === 'capacitor:'
+      );
+      if (isCapacitor || (p && p !== '/' && p !== '/index.html')) {
         document.documentElement.classList.add('is-spa-route');
       } else {
         document.documentElement.classList.add('js');
@@ -224,6 +243,10 @@
 </head>
 
 <body>
+  <!-- Google Tag Manager (noscript) -->
+  <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-N8CF78Z3"
+  height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+  <!-- End Google Tag Manager (noscript) -->
   <div class="spa-fallback-loader" aria-hidden="true">
     <div style="display:flex;flex-direction:column;align-items:center;gap:14px;">
       <div style="width:36px;height:36px;border:3px solid rgba(16,185,129,0.2);border-top-color:#10b981;border-radius:50%;animation:rsp-spin 0.7s linear infinite;"></div>

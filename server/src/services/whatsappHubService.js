@@ -5,6 +5,7 @@ import {
   analyzeLeadAuthenticity,
   getLearnedGuidanceForPrompt,
 } from './leadIntelligenceService.js';
+import { recordLeadConsent, processDataErasureRequest } from './consentService.js';
 
 let schemaInitialized = false;
 
@@ -498,7 +499,7 @@ export async function testMetaConnection({ phoneNumberId = null, accessToken = n
   }
 
   try {
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(targetPhoneId)}?fields=verified_name,display_phone_number,quality_rating,code_verification_status&access_token=${encodeURIComponent(targetToken)}`;
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(targetPhoneId)}?fields=verified_name,display_phone_number,quality_rating,code_verification_status,name_status,status&access_token=${encodeURIComponent(targetToken)}`;
     const res = await fetch(url);
     const data = await res.json();
 
@@ -516,6 +517,8 @@ export async function testMetaConnection({ phoneNumberId = null, accessToken = n
       displayPhoneNumber: data.display_phone_number || '+91 ••••• •••••',
       qualityRating: data.quality_rating || 'GREEN',
       codeVerificationStatus: data.code_verification_status || 'VERIFIED',
+      nameStatus: data.name_status || 'PENDING_REVIEW',
+      status: data.status || 'CONNECTED',
     };
   } catch (err) {
     return { success: false, error: err.message };
@@ -664,6 +667,20 @@ async function sendBotReply(conversation, text) {
   }
 }
 
+import {
+  isCompanyOrBusinessName,
+  isGenericOrHandle,
+  extractCleanPersonalName,
+  extractCompanyName,
+} from '../utils/nameHelper.js';
+
+export {
+  isCompanyOrBusinessName,
+  isGenericOrHandle,
+  extractCleanPersonalName,
+  extractCompanyName,
+};
+
 /**
  * Intelligent Lead Extractor:
  * Detects Name, City, and Company/Firm from inbound WhatsApp conversation
@@ -684,20 +701,46 @@ export async function extractAndSaveLeadDetails({ conversation, messageText }) {
   // 1. Detect Real Customer Name
   // Matches "Name: Aditya", "Naam: Rahul", "mera naam Aditya hai", "my name is Aditya", "myself Aditya", "Aditya from RJ Builders"
   const namePatterns = [
-    /(?:^|\n|\b)(?:name|naam|mera naam|my name is|i am|this is|myself|im)\s*[:=\-]?\s*([A-Za-z][A-Za-z\s]{1,25})/im,
+    /(?:^|\n|\b)(?:mera naam|my name is|naam|name is|name|i am|im|this is|myself|main hoon|mai hoon)\s*[:=\-]?\s*([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s]{1,25})/im,
   ];
   for (const pat of namePatterns) {
     const match = rawText.match(pat);
     if (match && match[1]) {
       let candidate = match[1].split(/\r?\n/)[0].trim();
-      candidate = candidate.replace(/(?:from|se|in|city|company|firm|builders|realty|properties|developers|hai).*$/i, '').trim();
+      candidate = candidate.replace(/(?:from|se|in|city|company|firm|builders|realty|properties|developers|hai|hoon|hu|here).*$/i, '').trim();
       if (
         candidate.length >= 2 &&
         candidate.length <= 25 &&
         !/^(here|hey|user|visitor|broker|agent|admin|pricing|yes|haan|nahi|no|ok|thik|none|not|patna|delhi|mumbai)$/i.test(candidate)
       ) {
-        detectedName = candidate;
-        break;
+        // If the candidate is actually a company name (e.g. "My name is AR developer")
+        if (isCompanyOrBusinessName(candidate)) {
+          if (!detectedCompany) detectedCompany = candidate;
+        } else {
+          const cleanName = extractCleanPersonalName(candidate);
+          if (cleanName) {
+            detectedName = cleanName;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Standalone personal name reply (e.g. user replied "Aditya" or "Anuj Kumar" when asked for name)
+  if (!detectedName && !conversation.metadata?.stated_name) {
+    const wordCount = rawText.split(/\s+/).filter(Boolean).length;
+    if (
+      wordCount >= 1 &&
+      wordCount <= 3 &&
+      rawText.length >= 2 &&
+      rawText.length <= 25 &&
+      !/^(hi|hello|hey|namaste|ha|haan|yes|no|nahi|ok|okay|thik|sure|pricing|price|cost|demo|plans?|features?|details?|call|phone|sales|crm|sheet|excel|template|patna|delhi|mumbai|noida|gurgaon|ranchi|lucknow|kolkata|bangalore|pune|ahmedabad|jaipur|indore)$/i.test(rawText) &&
+      !isCompanyOrBusinessName(rawText)
+    ) {
+      const cleanStandalone = extractCleanPersonalName(rawText);
+      if (cleanStandalone) {
+        detectedName = cleanStandalone;
       }
     }
   }
@@ -717,6 +760,10 @@ export async function extractAndSaveLeadDetails({ conversation, messageText }) {
         break;
       }
     }
+  }
+
+  if (!detectedCompany && isCompanyOrBusinessName(rawText)) {
+    detectedCompany = rawText;
   }
 
   // 3. Detect City patterns (popular Indian real estate hubs)
@@ -820,16 +867,19 @@ export async function extractAndSaveLeadDetails({ conversation, messageText }) {
   }
 
   const currentName = (conversation.customer_name || '').trim();
-  const isGenericOrHandle = !currentName ||
-    /^(website visitor|hey|visitor|user|\+|mydigitalera)/i.test(currentName) ||
-    currentName.length < 3;
+  const currentIsCompany = isCompanyOrBusinessName(currentName);
+  if (currentIsCompany && !newMetadata.company_name) {
+    newMetadata.company_name = currentName;
+    metadataChanged = true;
+  }
+  const isGeneric = isGenericOrHandle(currentName) || currentIsCompany;
 
   if (detectedName) {
     newMetadata.stated_name = detectedName;
     metadataChanged = true;
 
-    // Update customer_name in DB if currently generic/handle or explicitly specified
-    if (isGenericOrHandle || currentName.toLowerCase() !== detectedName.toLowerCase()) {
+    // Update customer_name in DB if currently generic/company or explicitly specified
+    if (isGeneric || currentName.toLowerCase() !== detectedName.toLowerCase()) {
       updates.push(`customer_name = $${pIdx++}`);
       params.push(detectedName);
       conversation.customer_name = detectedName;
@@ -863,7 +913,7 @@ export async function extractAndSaveLeadDetails({ conversation, messageText }) {
             updated_at = CURRENT_TIMESTAMP
         WHERE tenant_id = $3 AND (mobile = $4 OR mobile LIKE $5)
       `, [
-        detectedName || conversation.customer_name || null,
+        detectedName || (isCompanyOrBusinessName(conversation.customer_name) ? null : conversation.customer_name) || null,
         detectedCity || null,
         conversation.tenant_id,
         last10,
@@ -877,13 +927,23 @@ export async function extractAndSaveLeadDetails({ conversation, messageText }) {
 
 /**
  * Natural Human Sales Rule Engine (Fallback & Direct Numbers)
+ * Session-aware: Inspects conversation history to prevent repetitive robotic greetings.
  */
-function evaluateVisitorIntent(messageText, customerName) {
+export function evaluateVisitorIntent(messageText, customerName, companyName = null, conversationHistory = []) {
   const text = String(messageText || '').trim().toLowerCase();
-  const validName = (customerName && !['hey', 'visitor', 'user', 'website visitor'].includes(customerName.toLowerCase().trim()))
-    ? customerName.trim()
-    : null;
-  const nameSalutation = validName ? ` ${validName} ji` : '';
+  const personalName = extractCleanPersonalName(customerName);
+  const detectedCompany = companyName || extractCompanyName(customerName);
+  const salutation = personalName ? `${personalName} ji` : 'sir';
+  const namePrefix = personalName ? `Namaste ${personalName} ji!` : 'Namaste sir!';
+
+  // Detect whether Rahul has already greeted the visitor in this conversation session
+  const hasGreetingSent = Array.isArray(conversationHistory) && conversationHistory.some(m =>
+    m.sender_type === 'agent' && (
+      (m.body && m.body.includes('Main Rahul hoon')) ||
+      (m.body && m.body.includes('Namaste')) ||
+      (m.body && m.body.includes('RealSalePro'))
+    )
+  );
 
   // 1. Handover to Live Support / Call / Human
   if (
@@ -893,27 +953,26 @@ function evaluateVisitorIntent(messageText, customerName) {
     text.includes('agent') ||
     text.includes('human') ||
     text.includes('talk') ||
-    text.includes('help') ||
-    text.includes('representative') ||
     text.includes('call me') ||
     text.includes('executive') ||
     text.includes('specialist')
   ) {
     const timeCtx = getIndiaTimeContext();
+    const salutationPrefix = `Ji bilkul ${salutation}!`;
     if (timeCtx.isWorkingHours) {
       return {
         intent: 'agent_handover',
-        reply: `Ji bilkul${nameSalutation}! Main hamare senior sales manager ko notify kar raha hoon, wo thodi der mein aapse is chat par connect karenge.\n\nAgar immediate baat karni ho toh aap humein abhi direct call bhi kar sakte hain: +91 70797 37773.`,
+        reply: `${salutationPrefix} Main hamare senior sales manager ko notify kar raha hoon, wo thodi der mein aapse is chat par connect karenge.\n\nAgar immediate baat karni ho toh aap humein abhi direct call bhi kar sakte hain: +91 70797 37773.`,
       };
     } else {
       return {
         intent: 'agent_handover',
-        reply: `Ji bilkul${nameSalutation}! Main hamare senior sales manager ko notify kar diya hai.\n\nAbhi office timing close ho chuki hai, isliye hamari sales team kal subah 10:00 AM aapse direct connect karegi. Agar aapko kal baat karni ho toh aap humein kal subah 10 baje ke baad direct call kar sakte hain: +91 70797 37773 par.\n\nTab tak aap apna 100% Free CRM account setup karke explore kar sakte hain (1,000 leads tak lifetime free, no credit card required):\n👉 https://realsalepro.com/register`,
+        reply: `${salutationPrefix} Main hamare senior sales manager ko notify kar diya hai.\n\nAbhi office timing close ho chuki hai, isliye hamari sales team kal subah 10:00 AM aapse direct connect karegi. Agar aapko kal baat karni ho toh aap humein kal subah 10 baje ke baad direct call kar sakte hain: +91 70797 37773 par.\n\nTab tak aap apna 100% Free CRM account setup karke explore kar sakte hain (1,000 leads tak lifetime free, no credit card required):\n👉 https://realsalepro.com/register`,
       };
     }
   }
 
-  // 2. Demo / Free 1,000 Leads Account / Register
+  // 2. Demo / Free 1,000 Leads Account / Register / Walkthrough
   if (
     text === '1' ||
     text.includes('demo') ||
@@ -924,16 +983,15 @@ function evaluateVisitorIntent(messageText, customerName) {
     text.includes('signup') ||
     text.includes('sign up') ||
     text.includes('register') ||
-    text.includes('start') ||
-    text.includes('onboard')
+    text.includes('walkthrough')
   ) {
     return {
       intent: 'demo_trial',
-      reply: `Namaste${nameSalutation}! Aap hamara 100% Free Forever plan direct shuru kar sakte hain (1,000 leads tak lifetime free, koi credit card nahi chahiye):\n\n👉 https://realsalepro.com/register\n\nAgar aap 15-minute ka live screen walkthrough chahte hain, toh kripya apna Name aur City bata dijiye, main demo schedule karwa deta hoon!`,
+      reply: `${namePrefix} Aap hamara 100% Free Forever plan direct shuru kar sakte hain (1,000 leads tak lifetime free, koi credit card nahi chahiye):\n\n👉 https://realsalepro.com/register\n\nAgar aap 15-minute ka live screen walkthrough chahte hain, toh kripya convenient date aur time bata dijiye, main demo schedule karwa deta hoon!`,
     };
   }
 
-  // 3. Pricing / Plans
+  // 3. Pricing / Plans / Cost
   if (
     text === '2' ||
     text.includes('price') ||
@@ -942,7 +1000,9 @@ function evaluateVisitorIntent(messageText, customerName) {
     text.includes('cost') ||
     text.includes('charge') ||
     text.includes('rate') ||
-    text.includes('per user')
+    text.includes('per user') ||
+    text.includes('kitna lagega') ||
+    text.includes('charges')
   ) {
     return {
       intent: 'pricing',
@@ -950,7 +1010,7 @@ function evaluateVisitorIntent(messageText, customerName) {
     };
   }
 
-  // 4. Features / Masking / Webhooks
+  // 4. Features / Masking / Webhooks / Security
   if (
     text === '3' ||
     text.includes('feature') ||
@@ -959,11 +1019,12 @@ function evaluateVisitorIntent(messageText, customerName) {
     text.includes('magicbricks') ||
     text.includes('99acres') ||
     text.includes('theft') ||
-    text.includes('pipeline')
+    text.includes('pipeline') ||
+    text.includes('security')
   ) {
     return {
       intent: 'features',
-      reply: `RealSalePro mein do sabse popular features hain:\n1. Staff Phone Masking — telecallers ko last 5 digits hide rehte hain taaki client data safe rahe.\n2. Sub-30s Webhooks — Meta Ads aur portals se leads instant sync hoti hain.\n\nAap 1,000 leads tak free mein test kar sakte hain: https://realsalepro.com/register\n\nAapka project kis city mein hai?`,
+      reply: `RealSalePro mein do sabse popular features hain:\n1. *Staff Phone Masking* — telecallers ko last 5 digits hide rehte hain taaki client data safe rahe aur leak na ho.\n2. *Sub-30s Webhooks* — Meta Ads aur property portals se leads instant sync hoti hain.\n\nAap 1,000 leads tak free mein test kar sakte hain: https://realsalepro.com/register\n\nAapka project kis city mein hai?`,
     };
   }
 
@@ -982,10 +1043,113 @@ function evaluateVisitorIntent(messageText, customerName) {
     };
   }
 
-  // Default Greeting (Completely human, asks for Name & City early)
+  // 6. Conversational Check-ins / Casual Greetings ("kya haal chal", "kaise ho", "how are you")
+  if (
+    text.includes('haal chal') ||
+    text.includes('hal chal') ||
+    text.includes('haal') ||
+    text.includes('kaise ho') ||
+    text.includes('kaise hain') ||
+    text.includes('how are you') ||
+    text.includes('aur batao') ||
+    text.includes('kya chal raha')
+  ) {
+    if (hasGreetingSent) {
+      return {
+        intent: 'casual_chit_chat',
+        reply: `Sab badhiya ${salutation}! 🙏 Aap batayein, aapka real estate business kaisa chal raha hai? Kya aap apne projects ya leads manage karne ke liye naya CRM dekh rahe hain?`,
+      };
+    } else {
+      return {
+        intent: 'greeting_human',
+        reply: `Namaste ${salutation}! 🙏 Main Rahul hoon RealSalePro sales team se.\n\nSab badhiya sir! Aap batayein, aapki real estate team ke liye main kaise help kar sakta hoon?`,
+      };
+    }
+  }
+
+  // 7. CRM Requirement / Need Software / Leads Inquiries ("need crm", "crm chahiye", "acha i need crm")
+  if (
+    text.includes('crm') ||
+    text.includes('software') ||
+    text.includes('lead management') ||
+    text.includes('system') ||
+    text.includes('leads') ||
+    text.includes('telecalling')
+  ) {
+    return {
+      intent: 'crm_requirement',
+      reply: `Ji ${salutation}! RealSalePro specially real estate builders aur brokers ke liye banaya gaya hai. Isme aapko lead leakage rokne ke liye phone masking, sub-30s Meta Ads lead sync, aur automated WhatsApp follow-ups milte hain.\n\nAage badhne ke liye best step kya rahega?\n1️⃣ 1,000 Leads Free Forever Account Setup (Zero Cost)\n2️⃣ 15-Minute Live Screen Walkthrough Schedule Karein\n3️⃣ Pricing & Unlimited Users Details Dekhein\n\nAap 1, 2 ya 3 reply kar sakte hain!`,
+    };
+  }
+
+  // 8. Team Size / Telecaller Staff Mention ("5 log", "10 users", "15 telecallers")
+  const teamMatch = text.match(/\b(\d{1,3})\s*(?:log|users?|members?|telecallers?|staff|people)?\b/);
+  if (
+    teamMatch ||
+    text.includes('telecaller') ||
+    text.includes('calling team') ||
+    text.includes('team size')
+  ) {
+    return {
+      intent: 'team_size',
+      reply: `Got it ${salutation}! Hamare *Free Forever Plan* mein 5 team members aur 1,000 active leads lifetime free rehti hain (no credit card required). Aur agar aapki team badi hai, toh hamare *Pro Plan* (₹1,000/month) mein *Unlimited Team Members* milte hain bina kisi per-user extra charge ke!\n\nAap abhi 1 minute mein apna free account start kar sakte hain:\n👉 https://realsalepro.com/register\n\nKya aap chahenge ki main aapke liye 15-minute ka live screen walkthrough schedule karwa doon?`,
+    };
+  }
+
+  // 9. City / Location Mentions
+  const indianCities = [
+    'patna', 'ranchi', 'delhi', 'noida', 'gurgaon', 'gurugram', 'bangalore', 'bengaluru',
+    'mumbai', 'pune', 'lucknow', 'jaipur', 'kolkata', 'hyderabad', 'ahmedabad', 'chandigarh',
+    'indore', 'bhopal', 'bhubaneswar', 'ghaziabad', 'faridabad', 'surat', 'nagpur', 'kanpur'
+  ];
+  const matchedCity = indianCities.find(c => text.includes(c));
+  if (matchedCity) {
+    const formattedCity = matchedCity.charAt(0).toUpperCase() + matchedCity.slice(1);
+    return {
+      intent: 'city_acknowledged',
+      reply: `Bahut badhiya ${salutation}! ${formattedCity} mein RealSalePro ke zariye kafi builders aur brokers apni daily leads aur telecallers ki follow-up efficiency track kar rahe hain.\n\nAapka current lead management system Excel sheet pe chal raha hai ya koi aur software use kar rahe hain?`,
+    };
+  }
+
+  // 10. Affirmations / Short Acknowledging Responses ("acha", "theek hai", "ok", "haan", "sure")
+  if (
+    text === 'acha' ||
+    text === 'achha' ||
+    text === 'theek hai' ||
+    text === 'thik hai' ||
+    text === 'ok' ||
+    text === 'okay' ||
+    text === 'sure' ||
+    text === 'haan' ||
+    text === 'yes' ||
+    text === 'batao' ||
+    text === 'sahi hai' ||
+    text === 'bataiye'
+  ) {
+    return {
+      intent: 'affirmation',
+      reply: `Ji ${salutation}! Aap RealSalePro par direct apna 100% Free Forever CRM account bana sakte hain (1,000 leads tak zero cost, lifetime valid):\n👉 https://realsalepro.com/register\n\nAgar aap chahein toh hum ek quick 15-minute live screen demo schedule kar sakte hain jisme main aapko lead distribution aur staff phone masking live dikha doon. Demo ke liye convenient time batayein?`,
+    };
+  }
+
+  // 11. Initial Greeting vs Ongoing Conversation Follow-up (High-Converting Interactive Options)
+  if (!hasGreetingSent) {
+    const greetingHeader = personalName
+      ? `Namaste ${personalName} ji! 🙏 Main Rahul hoon RealSalePro sales team se.`
+      : detectedCompany
+        ? `Namaste sir! 🙏 Main Rahul hoon RealSalePro sales team se ${detectedCompany} ke liye.`
+        : `Namaste! 🙏 Main Rahul hoon RealSalePro sales team se.`;
+
+    return {
+      intent: 'greeting_human',
+      reply: `${greetingHeader}\n\nAapki real estate business growth ke liye main kaise help kar sakta hoon?\n\n1️⃣ 1,000 Leads Free Forever Account Setup (Zero Cost Demo)\n2️⃣ Pricing & Unlimited Users Plan (₹1,000/mo)\n3️⃣ Telecaller Phone Masking Info (Stop Client Data Theft)\n4️⃣ Free Real Estate Excel CRM Template\n5️⃣ Talk to Senior Sales Specialist (Direct Call)\n\nAap 1 se 5 koi bhi option number reply kar sakte hain, ya apna sawaal likh sakte hain!`,
+    };
+  }
+
+  // If greeting has ALREADY occurred in this session, NEVER repeat the initial greeting!
   return {
-    intent: 'greeting_human',
-    reply: `Namaste! 🙏 Main Rahul hoon RealSalePro sales team se.\n\nAapki kaise help kar sakta hoon? Aur aapka shubh naam aur company kis city mein hai?`,
+    intent: 'follow_up_prompt',
+    reply: `Ji ${salutation}! Main aapki kya specific help kar sakta hoon — kya aapko software features ka demo dekhna hai, pricing plans samajhni hai, ya free trial account start karna hai?`,
   };
 }
 
@@ -1027,19 +1191,29 @@ export async function generateSalesAiReply({
 
   const text = String(messageText || '').trim().toLowerCase();
 
+  const statedName = conversationMetadata.stated_name;
+  const cleanStated = extractCleanPersonalName(statedName);
+  const cleanCustomer = extractCleanPersonalName(customerName);
+  const effectivePersonalName = cleanStated || cleanCustomer || null;
+
+  // Detect company name
+  let effectiveCompanyName = conversationMetadata.company_name || null;
+  if (!effectiveCompanyName && isCompanyOrBusinessName(customerName)) {
+    effectiveCompanyName = extractCompanyName(customerName);
+  }
+  if (!effectiveCompanyName && isCompanyOrBusinessName(statedName)) {
+    effectiveCompanyName = extractCompanyName(statedName);
+  }
+
   // If user explicitly clicks or types a direct option (1, 2, 3, 4, 5)
   if (['1', '2', '3', '4', '5'].includes(text)) {
-    return evaluateVisitorIntent(messageText, customerName);
+    return evaluateVisitorIntent(messageText, effectivePersonalName, effectiveCompanyName, conversationHistory);
   }
 
   // If AI is disabled or no API key is configured yet, fall back to rule engine
   if (!config.aiEnabled || !apiKey) {
-    return evaluateVisitorIntent(messageText, customerName);
+    return evaluateVisitorIntent(messageText, effectivePersonalName, effectiveCompanyName, conversationHistory);
   }
-
-  const statedName = conversationMetadata.stated_name;
-  const isGeneric = (name) => !name || /^(hey|visitor|user|website visitor|mydigitalera)$/i.test(name.trim());
-  const effectiveName = statedName || (!isGeneric(customerName) ? customerName.trim() : null);
 
   const systemPrompt = `You are Rahul, a senior real estate sales executive at RealSalePro (https://realsalepro.com) chatting with an inbound prospect on WhatsApp.
 
@@ -1069,9 +1243,21 @@ ANTI-REPETITION & MEMORY RULES (CRITICAL):
    - If the prospect already told you their Name, City, Company, Team Size, or Current CRM, NEVER ASK FOR IT AGAIN!
    - If they already told you their team size (e.g. 10+), DO NOT ask "Aapki team mein kitne members hain?".
    - If they already told you their company or city (e.g. RJ Builders, Patna), DO NOT ask "Aapka shubh naam aur company kis city mein hai?".
-2. PROSPECT NAME USAGE:
-   - If their real name is known (e.g., "${effectiveName || 'Aditya'}"), address them respectfully as "${effectiveName ? effectiveName + ' ji' : 'sir'}".
-   - NEVER address them by their WhatsApp username/handle (e.g. NEVER call them "MyDigitalEra" or "MyDigitalEra ji").
+2. PROSPECT NAME & SALUTATION RULES (STRICT HINDI ETIQUETTE & ZERO BUSINESS 'JI'):
+   - "ji" (or "G") is an honorific in Hindi used EXCLUSIVELY with a REAL HUMAN PERSONAL NAME (e.g., "Amit ji", "Rahul ji", "Pooja ji", "Vikram ji").
+   - ABSOLUTE PROHIBITION ON ATTACHING "ji" / "G" TO A COMPANY OR BUSINESS NAME:
+     * NEVER, UNDER ANY CIRCUMSTANCES, ATTACH "ji" OR "G" TO A COMPANY, BRAND, AGENCY, FIRM, OR BUSINESS HANDLE!
+     * NEVER say "AR developer ji", "Developer ji", "Builders ji", "Realty ji", "Infra ji", "Properties ji", "Solutions ji", "Group ji", "Agency ji", etc. In Hindi culture and professional business etiquette, addressing a company entity with "ji" is completely wrong, awkward, and unnatural!
+   - IF ONLY A COMPANY NAME IS KNOWN (e.g., "AR developer"):
+     * Treat it strictly as their company/firm name, NEVER as their personal human name.
+     * Address them respectfully as "sir" (e.g., "Namaste sir", "Ji bilkul sir").
+     * In your first greeting or early in the conversation, politely ask for the person's real personal human name: "Aapka shubh naam jaan sakta hoon?" (or "May I know your name please?").
+   - IF NO PERSONAL HUMAN NAME IS KNOWN YET:
+     * Address them respectfully as "sir" (or "Namaste!").
+     * Politely ask for their real name: "Aapka shubh naam jaan sakta hoon?".
+   - ONCE THE PROSPECT SHARES THEIR REAL PERSONAL HUMAN NAME:
+     * Remember it and address them respectfully using their real personal name with "ji" (e.g., "${effectivePersonalName || 'Aditya'} ji").
+   - NEVER address them by a WhatsApp username/handle or placeholder (e.g. NEVER call them "MyDigitalEra", "MyDigitalEra ji", "Visitor ji", "User ji").
 3. ANSWER QUESTIONS DIRECTLY:
    - When the prospect asks about pricing ("pricing", "after that", "kitna lagega"), ANSWER THE PRICING DIRECTLY with exact numbers from the knowledge base below!
    - When the prospect says "i will go with paid plans", acknowledge that enthusiastically, share the Pro Plan details, and guide them to schedule a demo or call!
@@ -1121,7 +1307,7 @@ COMPLETE REALSALEPRO PRODUCT & PRICING KNOWLEDGE BASE:
    - Use single asterisks for bold (*like this*). NEVER use double asterisks (**like this**).`;
 
   try {
-    // Complete Session Memory: take up to 100 recent messages of the ongoing conversation
+    // Complete Session Memory: Preserve full conversation context across the entire chat session
     const historyMessages = conversationHistory.slice(-100).map((m) => ({
       role: m.sender_type === 'visitor' ? 'user' : 'assistant',
       content: m.body,
@@ -1129,8 +1315,16 @@ COMPLETE REALSALEPRO PRODUCT & PRICING KNOWLEDGE BASE:
 
     // Build the dynamic Prospect Profile Dossier & Session Milestones
     const dossierItems = [];
-    if (effectiveName) dossierItems.push(`- Prospect Real Name: ${effectiveName}`);
-    if (conversationMetadata.company_name) dossierItems.push(`- Real Estate Company: ${conversationMetadata.company_name}`);
+    if (effectivePersonalName) {
+      dossierItems.push(`- Prospect Real Human Name: ${effectivePersonalName} (Address respectfully as "${effectivePersonalName} ji")`);
+    } else {
+      dossierItems.push(`- Prospect Real Personal Name: UNKNOWN YET (CRITICAL: Do NOT guess or use company name. Address as "sir" and politely ask: "Aapka shubh naam jaan sakta hoon?")`);
+    }
+
+    if (effectiveCompanyName) {
+      dossierItems.push(`- Real Estate Company / Firm: ${effectiveCompanyName} (CRITICAL: THIS IS A COMPANY ENTITY, NOT A PERSON. NEVER ADD "ji" TO IT. NEVER SAY "${effectiveCompanyName} ji"!)`);
+    }
+
     if (conversationMetadata.city) dossierItems.push(`- City: ${conversationMetadata.city}`);
     if (conversationMetadata.team_size) dossierItems.push(`- Team Size: ${conversationMetadata.team_size} users/members`);
     if (conversationMetadata.current_tool) dossierItems.push(`- Current CRM/Tracking Tool: ${conversationMetadata.current_tool}`);
@@ -1147,7 +1341,11 @@ COMPLETE REALSALEPRO PRODUCT & PRICING KNOWLEDGE BASE:
 
     let dossierPrompt = '';
     if (dossierItems.length > 0) {
-      dossierPrompt = `\n\nPROSPECT PROFILE DOSSIER (PERMANENT SESSION MEMORY - NEVER ASK FOR THESE AGAIN!):\n${dossierItems.join('\n')}\n\n*CRITICAL*: Since you already know the above details from earlier in this session, NEVER ask for them again. Always call the prospect "${effectiveName ? effectiveName + ' ji' : 'sir'}" (NEVER by any WhatsApp handle like MyDigitalEra).`;
+      const salutationDirective = effectivePersonalName
+        ? `Since you know the prospect's real human name is ${effectivePersonalName}, address them respectfully as "${effectivePersonalName} ji".`
+        : `Prospect's personal human name is unknown. Address them respectfully as "sir" (CRITICAL: NEVER say "${effectiveCompanyName ? effectiveCompanyName + ' ji' : 'Developer ji'}") and ask for their personal name: "Aapka shubh naam jaan sakta hoon?".`;
+
+      dossierPrompt = `\n\nPROSPECT PROFILE DOSSIER (PERMANENT SESSION MEMORY - NEVER ASK FOR THESE AGAIN!):\n${dossierItems.join('\n')}\n\n*CRITICAL SALUTATION DIRECTIVE*:\n${salutationDirective}`;
     }
 
     let dynamicSystemPrompt = systemPrompt + dossierPrompt;
@@ -1204,8 +1402,8 @@ CRITICAL OFF-HOURS CALLING RULE:
     const data = await res.json();
 
     if (!res.ok || !data.choices?.[0]?.message?.content) {
-      console.warn('[DeepSeek AI] API response error:', data);
-      return evaluateVisitorIntent(messageText, customerName);
+      console.warn('⚠️ [DeepSeek AI API Warning]:', data.error?.message || `HTTP ${res.status}`, '- Falling back to intelligent rule engine.');
+      return evaluateVisitorIntent(messageText, effectivePersonalName, effectiveCompanyName, conversationHistory);
     }
 
     let reply = data.choices[0].message.content.trim();
@@ -1238,11 +1436,23 @@ CRITICAL OFF-HOURS CALLING RULE:
       .replace(/^hello there!\s*🚀?/i, '')
       .trim();
 
-    // Safety cleaner: If prospect's real name is known (e.g. "Aditya"), replace any accidental usage of WhatsApp handle "MyDigitalEra" with real name
-    if (effectiveName) {
+    // Safety cleaner: NEVER allow "ji" / "G" attached to company / business names
+    if (effectiveCompanyName) {
+      const escapedCompany = effectiveCompanyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       reply = reply
-        .replace(/\bMyDigitalEra\b/gi, effectiveName)
-        .replace(/\bmydigitalera\b/gi, effectiveName);
+        .replace(new RegExp(`\\b${escapedCompany}\\s+(?:ji|g)\\b`, 'gi'), effectiveCompanyName)
+        .replace(new RegExp(`\\b${escapedCompany}(?:ji|g)\\b`, 'gi'), effectiveCompanyName);
+    }
+    // Also clean any generic business keywords with "ji" (e.g. "developer ji", "builders ji", "realty ji")
+    reply = reply
+      .replace(/\b(developer|developers|builder|builders|realty|real estate|properties|infra|infrastructure|enterprises?|solutions?|group|consultants?|holdings?|homes?|agency)\s+(?:ji|g)\b/gi, '$1')
+      .replace(/\b(developer|developers|builder|builders|realty|properties|infra|infrastructures|enterprises|solutions|group|consultants|holdings|homes)(?:ji|g)\b/gi, '$1');
+
+    // Safety cleaner: If prospect's real human name is known (e.g. "Aditya"), replace any accidental usage of WhatsApp handle "MyDigitalEra" with real name
+    if (effectivePersonalName) {
+      reply = reply
+        .replace(/\bMyDigitalEra\b/gi, effectivePersonalName)
+        .replace(/\bmydigitalera\b/gi, effectivePersonalName);
     }
 
     return {
@@ -1250,8 +1460,8 @@ CRITICAL OFF-HOURS CALLING RULE:
       reply,
     };
   } catch (err) {
-    console.error('[Sales AI] Call failed, fallback to rule engine:', err.message);
-    return evaluateVisitorIntent(messageText, customerName);
+    console.error('⚠️ [Sales AI] Call failed, fallback to rule engine:', err.message);
+    return evaluateVisitorIntent(messageText, effectivePersonalName, effectiveCompanyName, conversationHistory);
   }
 }
 
@@ -1294,9 +1504,10 @@ export async function processIncomingWebhook(body) {
           const fromPhone = normalizeWhatsAppPhone(msg.from);
           const metaMessageId = msg.id;
           const contact = (value.contacts || []).find(c => normalizeWhatsAppPhone(c.wa_id) === fromPhone);
-          const rawName = (contact?.profile?.name || '').trim();
-          const isGenericName = !rawName || /^(hey|visitor|user|website visitor)$/i.test(rawName);
-          const customerName = isGenericName ? null : rawName;
+          const rawProfileName = (contact?.profile?.name || '').trim();
+          const isCompanyProfile = isCompanyOrBusinessName(rawProfileName);
+          const cleanProfileName = extractCleanPersonalName(rawProfileName);
+          const profileCompany = extractCompanyName(rawProfileName);
 
           // Extract text content (handles text, button reply, or interactive list reply)
           let messageText = '';
@@ -1317,6 +1528,8 @@ export async function processIncomingWebhook(body) {
 
           if (!fromPhone || !messageText) continue;
 
+          console.log(`💬 [WhatsApp Inbound] Received message from ${fromPhone}: "${messageText}"`);
+
           // Multi-Tenant Routing: Check if incoming phone_number_id matches any registered tenant
           const incomingPhoneNumberId = value.metadata?.phone_number_id;
           let matchedTenantId = null;
@@ -1336,6 +1549,8 @@ export async function processIncomingWebhook(body) {
             }
           }
 
+          console.log(`💬 [WhatsApp Inbound] Routing matched tenant: ${matchedTenantId || 'Platform (RealSalePro)'}`);
+
           // Find or create conversation scoped to tenant (or platform if matchedTenantId is null)
           let convRes = await query(`
             SELECT * FROM whatsapp_conversations
@@ -1346,27 +1561,64 @@ export async function processIncomingWebhook(body) {
           let conversation;
           if (convRes.rows[0]) {
             conversation = convRes.rows[0];
-            const updatedCustomerName = (customerName && customerName !== 'Website Visitor')
-              ? customerName
-              : (conversation.customer_name || 'Website Visitor');
+            const existingMeta = conversation.metadata || {};
+            let metaUpdated = false;
 
+            if (isCompanyProfile && !existingMeta.company_name) {
+              existingMeta.company_name = profileCompany || rawProfileName;
+              metaUpdated = true;
+            }
+
+            const existingCustomerName = conversation.customer_name;
+            const existingClean = extractCleanPersonalName(existingCustomerName);
+            let updatedCustomerName = existingClean;
+
+            if (!updatedCustomerName && cleanProfileName) {
+              updatedCustomerName = cleanProfileName;
+            }
+
+            const setClauses = [
+              'last_message = $1',
+              'last_message_at = CURRENT_TIMESTAMP',
+              'unread_count = unread_count + 1',
+              'updated_at = CURRENT_TIMESTAMP',
+            ];
+            const updateParams = [messageText];
+            let pCount = 2;
+
+            if (updatedCustomerName && updatedCustomerName !== existingCustomerName) {
+              setClauses.push(`customer_name = $${pCount++}`);
+              updateParams.push(updatedCustomerName);
+            } else if (!existingCustomerName && !updatedCustomerName) {
+              setClauses.push(`customer_name = $${pCount++}`);
+              updateParams.push('Website Visitor');
+            }
+
+            if (metaUpdated) {
+              setClauses.push(`metadata = $${pCount++}::jsonb`);
+              updateParams.push(JSON.stringify(existingMeta));
+            }
+
+            updateParams.push(conversation.id);
             const updRes = await query(`
               UPDATE whatsapp_conversations
-              SET customer_name = $1,
-                  last_message = $2,
-                  last_message_at = CURRENT_TIMESTAMP,
-                  unread_count = unread_count + 1,
-                  updated_at = CURRENT_TIMESTAMP
-              WHERE id = $3
+              SET ${setClauses.join(', ')}
+              WHERE id = $${pCount}
               RETURNING *
-            `, [updatedCustomerName, messageText, conversation.id]);
+            `, updateParams);
             conversation = updRes.rows[0];
           } else {
+            const initialMeta = {};
+            if (isCompanyProfile) {
+              initialMeta.company_name = profileCompany || rawProfileName;
+            }
+            const initialCustomerName = cleanProfileName || 'Website Visitor';
+
             const insRes = await query(`
-              INSERT INTO whatsapp_conversations (tenant_id, phone, customer_name, last_message, last_message_at, unread_count, updated_at)
-              VALUES ($1, $2, COALESCE($3, 'Website Visitor'), $4, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP)
+              INSERT INTO whatsapp_conversations (tenant_id, phone, customer_name, last_message, last_message_at, unread_count, metadata, updated_at)
+              VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, 1, $5::jsonb, CURRENT_TIMESTAMP)
               RETURNING *
-            `, [matchedTenantId, fromPhone, customerName, messageText]);
+            `, [matchedTenantId, fromPhone, initialCustomerName, messageText, JSON.stringify(initialMeta)]);
             conversation = insRes.rows[0];
           }
 
@@ -1401,9 +1653,38 @@ export async function processIncomingWebhook(body) {
                   JSON.stringify({ whatsapp_conversation_id: conversation.id, captured_via: 'meta_cloud_whatsapp' })
                 ]);
                 console.log(`[WhatsApp Lead Auto-Capture] Created new CRM lead for tenant ${matchedTenantId}: ${last10Digits}`);
+
+                // DPDP Act, 2023: Record statutory consent audit log for inbound WhatsApp lead
+                try {
+                  await recordLeadConsent({
+                    leadId: leadCode,
+                    identifier: fromPhone,
+                    actionType: 'LEAD_CONSENT_GRANTED',
+                    purpose: 'Inbound WhatsApp Inquiry & Sales Follow-up',
+                    userAgent: 'Meta WhatsApp Cloud API',
+                  });
+                } catch (dpdpErr) {
+                  console.warn('[DPDP] WhatsApp lead consent log warning:', dpdpErr.message);
+                }
               }
             } catch (leadSyncErr) {
               console.warn('[WhatsApp Lead Auto-Capture] Error syncing lead:', leadSyncErr.message);
+            }
+
+            // Multi-Agent Auto-Assignment to Permitted Agent or CRM Lead Owner
+            if (!conversation.assigned_to) {
+              try {
+                const assignedAgentId = await autoAssignConversation({
+                  tenantId: matchedTenantId,
+                  conversationId: conversation.id,
+                  customerPhone: fromPhone,
+                });
+                if (assignedAgentId) {
+                  conversation.assigned_to = assignedAgentId;
+                }
+              } catch (assignErr) {
+                console.warn('[WhatsApp Auto-Assign] Warning assigning conversation:', assignErr.message);
+              }
             }
           }
 
@@ -1420,12 +1701,51 @@ export async function processIncomingWebhook(body) {
           const config = await getWhatsAppConfig(matchedTenantId);
 
           const statedName = conversation.metadata?.stated_name;
-          const effectiveName = statedName || ((conversation.customer_name && !['website visitor', 'hey', 'visitor', 'user', 'mydigitalera'].includes(conversation.customer_name.toLowerCase().trim()))
-            ? conversation.customer_name
-            : null);
+          const cleanStated = extractCleanPersonalName(statedName);
+          const cleanCust = extractCleanPersonalName(conversation.customer_name);
+          const effectivePersonalName = cleanStated || cleanCust || null;
+          const currentCompanyName = conversation.metadata?.company_name || extractCompanyName(conversation.customer_name);
+
+          // Check for Data Principal Right to Erasure / Opt-Out (DPDP Act, 2023 Sec 6(4) & Sec 12)
+          const normalized = String(messageText || '').trim().toLowerCase();
+          const optOutKeywords = [
+            'stop',
+            'unsubscribe',
+            'delete my data',
+            'erase my data',
+            'remove my data',
+            'opt out',
+            'optout',
+            'data hatao',
+            'mera data delete karo',
+            'band karo',
+            "don't message me",
+            'dont message me',
+            'remove me',
+          ];
+          const isOptOutRequest = optOutKeywords.some(
+            (kw) => normalized === kw || normalized.startsWith(`${kw} `) || normalized.includes('delete my data')
+          );
+
+          if (isOptOutRequest) {
+            console.log(`🛡️ [DPDP Erasure Request] Received opt-out/erasure request from ${fromPhone}`);
+            try {
+              await processDataErasureRequest({
+                identifier: fromPhone,
+                reason: `WhatsApp incoming opt-out request ("${messageText}")`,
+                userAgent: 'WhatsApp Cloud API Webhook',
+              });
+            } catch (eraseErr) {
+              console.warn('[DPDP Erasure] Warning processing WhatsApp erasure request:', eraseErr.message);
+            }
+
+            const erasureReply = `Namaste! 🙏 As per Section 6(4) & Section 12 of the Digital Personal Data Protection (DPDP) Act, 2023, your consent has been withdrawn and your personal contact information has been erased/anonymized from our active communications list.\n\nYou will not receive any further automated messages or calls from RealSalePro. If you ever wish to reconnect in the future, you are welcome to visit https://realsalepro.com anytime. Thank you!`;
+
+            await sendBotReply(conversation, erasureReply);
+            continue;
+          }
 
           // Check if user requested agent handover explicitly
-          const normalized = String(messageText || '').trim().toLowerCase();
           const isAgentRequest =
             normalized === '5' ||
             normalized.includes('agent') ||
@@ -1438,9 +1758,10 @@ export async function processIncomingWebhook(body) {
             let handoverReply;
             if (matchedTenantId) {
               const agentPhone = config.agentNotifyPhone || config.displayPhone || '';
-              handoverReply = `Ji bilkul${effectiveName ? ` ${effectiveName} ji` : ''}! Main hamari property sales team ko notify kar diya hai, hamare advisor jald hi aapse is chat par connect karenge.${agentPhone ? `\n\nAgar immediate baat karni ho toh aap humein direct call bhi kar sakte hain: ${agentPhone}.` : ''}`;
+              const salutation = effectivePersonalName ? ` ${effectivePersonalName} ji` : '';
+              handoverReply = `Ji bilkul${salutation}! Main hamari property sales team ko notify kar diya hai, hamare advisor jald hi aapse is chat par connect karenge.${agentPhone ? `\n\nAgar immediate baat karni ho toh aap humein direct call bhi kar sakte hain: ${agentPhone}.` : ''}`;
             } else {
-              const handover = evaluateVisitorIntent('5', effectiveName);
+              const handover = evaluateVisitorIntent('5', effectivePersonalName, currentCompanyName, history);
               handoverReply = handover.reply;
             }
 
@@ -1469,77 +1790,104 @@ export async function processIncomingWebhook(body) {
           `, [conversation.id]);
           const history = (historyRes.rows || []).reverse();
 
-          // 1. Run Real-time Lead Authenticity & Threat Scoring
-          const leadAnalysis = await analyzeLeadAuthenticity({
-            messageText,
-            conversation,
-            conversationHistory: history,
-          });
+          // Anti-Spam Rate Limiting: Max 20 inbound messages per 24h per phone to prevent bot loop / token abuse
+          const dailyCountRes = await query(`
+            SELECT COUNT(*) as cnt
+            FROM whatsapp_messages
+            WHERE conversation_id = $1
+              AND created_at >= NOW() - INTERVAL '24 hours'
+              AND direction = 'inbound'
+          `, [conversation.id]);
+          const dailyInboundCount = parseInt(dailyCountRes.rows[0]?.cnt || '0', 10);
 
-          // Persist updated intelligence metrics into conversation metadata
-          const currentMeta = conversation.metadata || {};
-          const updatedMeta = {
-            ...currentMeta,
-            authenticity_score: leadAnalysis.authenticityScore,
-            lead_classification: leadAnalysis.category,
-            threat_level: leadAnalysis.threatLevel,
-            token_shield_active: leadAnalysis.tokenShieldActive,
-            evasive_count: leadAnalysis.evasiveCount,
-            last_analyzed_at: new Date().toISOString(),
-          };
-
-          await query(`
-            UPDATE whatsapp_conversations
-            SET metadata = $1::jsonb, updated_at = CURRENT_TIMESTAMP
-            WHERE id = $2
-          `, [JSON.stringify(updatedMeta), conversation.id]);
-          conversation.metadata = updatedMeta;
-
-          // 2. Token Shield Circuit Breaker: If visitor is suspicious/competitor/spammer, send gatekeeper reply and SAVE LLM TOKENS!
-          if (leadAnalysis.tokenShieldActive && leadAnalysis.gatekeeperResponse) {
-            console.log(`🛡️ [Token Shield] Active for ${conversation.phone} (Score: ${leadAnalysis.authenticityScore}, Category: ${leadAnalysis.category}). Bypassing LLM.`);
-            if (config.botEnabled) {
-              await sendBotReply(conversation, leadAnalysis.gatekeeperResponse);
-            }
+          if (dailyInboundCount > 20) {
+            console.log(`🛡️ [Rate Limit Shield] Conversation ${conversation.id} (${conversation.phone}) reached daily limit (${dailyInboundCount} msgs). Switching to human sales.`);
+            const limitReply = `Namaste ${effectivePersonalName ? `${effectivePersonalName} ji` : 'sir'}! 🙏 Hamari daily automated chat limit reach ho chuki hai taaki hum har client ko dedicated support de sakein.\n\nAapki inquiry sales manager ko assign kar di gayi hai. Direct connect karne ke liye kripya helpline +91 70797 37773 par direct call karein.`;
+            await query(`
+              UPDATE whatsapp_conversations
+              SET status = 'agent_requested', updated_at = CURRENT_TIMESTAMP
+              WHERE id = $1
+            `, [conversation.id]);
+            await sendBotReply(conversation, limitReply);
             continue;
           }
 
-          // 3. Generate dynamic response via Sales AI
-          let replyText = '';
-          if (conversation.tenant_id) {
-            // For tenant, use the tenant's AI chatbot trained on their property projects & business info
-            try {
-              const widgetRes = await generateWidgetChatReply({
-                tenantId: conversation.tenant_id,
-                message: messageText,
-                conversationHistory: history.map(h => ({
-                  role: h.sender_type === 'visitor' ? 'user' : 'assistant',
-                  content: h.body,
-                })),
-              });
-              replyText = widgetRes?.reply;
-            } catch (err) {
-              console.warn('[WhatsApp Bot] Tenant AI error, using fallback:', err.message);
-              replyText = `Namaste${effectiveName ? ` ${effectiveName} ji` : ''}! Thank you for messaging ${config.businessName || 'us'}. Our property consultant will connect with you shortly.`;
-            }
-          } else {
-            // Platform landing page AI
-            const learnedGuidance = await getLearnedGuidanceForPrompt();
-            const aiRes = await generateSalesAiReply({
+          try {
+            // 1. Run Real-time Lead Authenticity & Threat Scoring
+            const leadAnalysis = await analyzeLeadAuthenticity({
               messageText,
-              customerName: effectiveName,
+              conversation,
               conversationHistory: history,
-              conversationMetadata: conversation.metadata || {},
-              learnedGuidance,
-              recommendedProbe: leadAnalysis.recommendedProbe,
-              tenantId: null,
             });
-            replyText = aiRes?.reply;
-          }
 
-          // Send Bot Reply if enabled
-          if (config.botEnabled && replyText) {
-            await sendBotReply(conversation, replyText);
+            // Persist updated intelligence metrics into conversation metadata
+            const currentMeta = conversation.metadata || {};
+            const updatedMeta = {
+              ...currentMeta,
+              authenticity_score: leadAnalysis.authenticityScore,
+              lead_classification: leadAnalysis.category,
+              threat_level: leadAnalysis.threatLevel,
+              token_shield_active: leadAnalysis.tokenShieldActive,
+              evasive_count: leadAnalysis.evasiveCount,
+              last_analyzed_at: new Date().toISOString(),
+            };
+
+            await query(`
+              UPDATE whatsapp_conversations
+              SET metadata = $1::jsonb, updated_at = CURRENT_TIMESTAMP
+              WHERE id = $2
+            `, [JSON.stringify(updatedMeta), conversation.id]);
+            conversation.metadata = updatedMeta;
+
+            // 2. Token Shield Circuit Breaker: If visitor is suspicious/competitor/spammer, send gatekeeper reply and SAVE LLM TOKENS!
+            if (leadAnalysis.tokenShieldActive && leadAnalysis.gatekeeperResponse) {
+              console.log(`🛡️ [Token Shield] Active for ${conversation.phone} (Score: ${leadAnalysis.authenticityScore}, Category: ${leadAnalysis.category}). Bypassing LLM.`);
+              if (config.botEnabled) {
+                await sendBotReply(conversation, leadAnalysis.gatekeeperResponse);
+              }
+              continue;
+            }
+
+            // 3. Generate dynamic response via Sales AI
+            let replyText = '';
+            if (conversation.tenant_id) {
+              // For tenant, use the tenant's AI chatbot trained on their property projects & business info
+              try {
+                const widgetRes = await generateWidgetChatReply({
+                  tenantId: conversation.tenant_id,
+                  message: messageText,
+                  conversationHistory: history.map(h => ({
+                    role: h.sender_type === 'visitor' ? 'user' : 'assistant',
+                    content: h.body,
+                  })),
+                });
+                replyText = widgetRes?.reply;
+              } catch (err) {
+                console.warn('[WhatsApp Bot] Tenant AI error, using fallback:', err.message);
+                const salutation = effectivePersonalName ? ` ${effectivePersonalName} ji` : '';
+                replyText = `Namaste${salutation}! Thank you for messaging ${config.businessName || 'us'}. Our property consultant will connect with you shortly.`;
+              }
+            } else {
+              // Platform landing page AI
+              const learnedGuidance = await getLearnedGuidanceForPrompt();
+              const aiRes = await generateSalesAiReply({
+                messageText,
+                customerName: effectivePersonalName,
+                conversationHistory: history,
+                conversationMetadata: conversation.metadata || {},
+                learnedGuidance,
+                recommendedProbe: leadAnalysis.recommendedProbe,
+                tenantId: null,
+              });
+              replyText = aiRes?.reply;
+            }
+
+            // Send Bot Reply if enabled
+            if (config.botEnabled && replyText) {
+              await sendBotReply(conversation, replyText);
+            }
+          } catch (aiErr) {
+            console.warn('⚠️ [WhatsApp AI / Bot Response Warning]:', aiErr.message);
           }
         }
       }
@@ -1607,53 +1955,153 @@ export async function toggleBotStatus({ conversationId, status }) {
 }
 
 /**
- * List Conversations with filters, tenant scoping, and unread counts
+ * Automatically assign conversation to active permitted agent or CRM lead owner
  */
-export async function listConversations({ status = 'all', search = '', limit = 50, offset = 0, tenantId = null } = {}) {
+export async function autoAssignConversation({ tenantId, conversationId, customerPhone }) {
+  if (!tenantId || !conversationId) return null;
+
+  try {
+    // 1. Check if conversation already has an assigned agent
+    const checkRes = await query('SELECT assigned_to FROM whatsapp_conversations WHERE id = $1', [conversationId]);
+    if (checkRes.rows[0]?.assigned_to) {
+      return checkRes.rows[0].assigned_to;
+    }
+
+    // 2. Look up tenant's permitted WhatsApp agents
+    const tenantRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
+    const enabledAgentIds = tenantRes.rows[0]?.settings?.integrations?.whatsapp?.enabled_agent_ids || [];
+
+    // 3. Match CRM lead owner first (Sticky routing)
+    const last10Digits = String(customerPhone || '').replace(/\D/g, '').slice(-10);
+    if (last10Digits.length === 10) {
+      const leadRes = await query(`
+        SELECT sales_executive_id, id FROM leads 
+        WHERE tenant_id = $1 
+          AND RIGHT(REGEXP_REPLACE(mobile, '\\D', '', 'g'), 10) = $2
+          AND sales_executive_id IS NOT NULL 
+        LIMIT 1
+      `, [tenantId, last10Digits]);
+
+      const leadAgentId = leadRes.rows[0]?.sales_executive_id;
+      if (leadAgentId && (enabledAgentIds.length === 0 || enabledAgentIds.includes(leadAgentId))) {
+        await query(`
+          UPDATE whatsapp_conversations 
+          SET assigned_to = $1, updated_at = CURRENT_TIMESTAMP 
+          WHERE id = $2 AND assigned_to IS NULL
+        `, [leadAgentId, conversationId]);
+        console.log(`[WhatsApp Auto-Assign] Assigned conversation ${conversationId} to existing CRM lead owner ${leadAgentId}`);
+        return leadAgentId;
+      }
+    }
+
+    // 4. If no lead owner match, distribute round-robin to permitted agent with least active chats
+    if (enabledAgentIds.length > 0) {
+      const agentRes = await query(`
+        SELECT p.id, p.full_name
+        FROM profiles p
+        WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])
+        ORDER BY (
+          SELECT COUNT(*) FROM whatsapp_conversations wc
+          WHERE wc.tenant_id = $1 AND wc.assigned_to = p.id AND wc.status != 'closed'
+        ) ASC
+        LIMIT 1
+      `, [tenantId, enabledAgentIds]);
+
+      if (agentRes.rows[0]) {
+        const assignedId = agentRes.rows[0].id;
+        await query(`
+          UPDATE whatsapp_conversations 
+          SET assigned_to = $1, updated_at = CURRENT_TIMESTAMP 
+          WHERE id = $2 AND assigned_to IS NULL
+        `, [assignedId, conversationId]);
+        console.log(`[WhatsApp Auto-Assign] Assigned conversation ${conversationId} to permitted agent ${assignedId} (${agentRes.rows[0].full_name})`);
+        return assignedId;
+      }
+    }
+  } catch (err) {
+    console.error('[WhatsApp Auto-Assign Error]:', err.message);
+  }
+  return null;
+}
+
+/**
+ * List Conversations with filters, tenant scoping, CRM lead enrichment, and unread counts
+ */
+export async function listConversations({ status = 'all', search = '', limit = 50, offset = 0, tenantId = null, assignedTo = null } = {}) {
   await initWhatsAppSchema();
 
-  let sql = 'SELECT * FROM whatsapp_conversations WHERE 1=1';
+  let whereClause = 'WHERE 1=1';
   const params = [];
   let summaryWhere = 'WHERE 1=1';
   const summaryParams = [];
 
   if (tenantId === 'none') {
-    sql += ' AND 1=0';
+    whereClause += ' AND 1=0';
     summaryWhere += ' AND 1=0';
   } else if (tenantId === 'platform') {
-    sql += ' AND tenant_id IS NULL';
+    whereClause += ' AND c.tenant_id IS NULL';
     summaryWhere += ' AND tenant_id IS NULL';
   } else if (tenantId && tenantId !== 'all') {
     params.push(tenantId);
-    sql += ` AND tenant_id = $${params.length}`;
+    whereClause += ` AND c.tenant_id = $${params.length}`;
     summaryParams.push(tenantId);
     summaryWhere += ` AND tenant_id = $${summaryParams.length}`;
   } else if (tenantId === 'all') {
     // All tenants - Super platform admin audit only
   } else {
-    // When tenantId is null or omitted, DEFAULT TO PLATFORM CONVERSATIONS (tenant_id IS NULL)
-    // NEVER EVER leak other tenants' data when tenantId is omitted!
-    sql += ' AND tenant_id IS NULL';
+    whereClause += ' AND c.tenant_id IS NULL';
     summaryWhere += ' AND tenant_id IS NULL';
+  }
+
+  if (assignedTo) {
+    params.push(assignedTo);
+    whereClause += ` AND c.assigned_to = $${params.length}`;
+    summaryParams.push(assignedTo);
+    summaryWhere += ` AND assigned_to = $${summaryParams.length}`;
   }
 
   if (status && status !== 'all') {
     params.push(status);
-    sql += ` AND status = $${params.length}`;
+    whereClause += ` AND c.status = $${params.length}`;
   }
 
   if (search && search.trim()) {
     params.push(`%${search.trim().toLowerCase()}%`);
-    sql += ` AND (LOWER(customer_name) LIKE $${params.length} OR phone LIKE $${params.length} OR LOWER(last_message) LIKE $${params.length})`;
+    whereClause += ` AND (LOWER(c.customer_name) LIKE $${params.length} OR c.phone LIKE $${params.length} OR LOWER(c.last_message) LIKE $${params.length})`;
   }
 
-  sql += ' ORDER BY last_message_at DESC';
+  const limitParamIdx = params.length + 1;
+  const offsetParamIdx = params.length + 2;
+
+  const sql = `
+    SELECT c.*,
+           p.full_name AS assigned_agent_name,
+           l.id AS crm_lead_id,
+           l.lead_id AS crm_lead_code,
+           l.customer_name AS crm_lead_name,
+           l.lead_status AS crm_lead_status,
+           l.budget_range AS crm_lead_budget,
+           prj.name AS crm_lead_project_name,
+           l_agent.full_name AS crm_lead_agent_name
+    FROM whatsapp_conversations c
+    LEFT JOIN profiles p ON p.id = c.assigned_to
+    LEFT JOIN LATERAL (
+      SELECT l.id, l.lead_id, l.customer_name, l.lead_status, l.budget_range, l.project_id, l.sales_executive_id
+      FROM leads l
+      WHERE (l.tenant_id = c.tenant_id OR (c.tenant_id IS NULL AND l.tenant_id IS NOT NULL))
+        AND RIGHT(REGEXP_REPLACE(l.mobile, '\\D', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(c.phone, '\\D', '', 'g'), 10)
+      ORDER BY l.created_at DESC
+      LIMIT 1
+    ) l ON true
+    LEFT JOIN projects prj ON prj.id = l.project_id
+    LEFT JOIN profiles l_agent ON l_agent.id = l.sales_executive_id
+    ${whereClause}
+    ORDER BY c.last_message_at DESC
+    LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
+  `;
 
   params.push(Math.min(100, Math.max(1, parseInt(limit, 10))));
-  sql += ` LIMIT $${params.length}`;
-
   params.push(Math.max(0, parseInt(offset, 10)));
-  sql += ` OFFSET $${params.length}`;
 
   const res = await query(sql, params);
 

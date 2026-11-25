@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, usePaginatedQuery, useAction } from "../lib/reactive";
 import { api, Id } from '../lib/api-endpoints';
 import { useAuth } from '../contexts/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { useDialog } from '../contexts/DialogContext';
 import { useToast } from '../contexts/ToastContext';
 import { LeadWithRelations, LeadStatus, FollowupType, CustomerResponse, CallStatus } from '../types/database';
@@ -160,7 +161,14 @@ export function LeadsPage() {
 
   const [isCRMActive, setIsCRMActive] = useState(true);
 
-  // Filter & Search State
+  // Granular RBAC Permissions & Data Visibility Scope
+  const { can, canCreate, canEdit, canDelete, canExport, canAssign, isAdmin, canViewAllLeads, leadPerspective, isExecutiveRole } = usePermissions();
+  const canCreateLead = canCreate('leads');
+  const canEditLead = canEdit('leads');
+  const canDeleteLead = canDelete('leads');
+  const canExportLeads = isSuperAdmin; // Strict Data Security: Bulk leads export is restricted to Super Admin only
+  const canAssignLeads = canAssign('leads');
+
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [scoreFilter, setScoreFilter] = useState<string>('all');
@@ -169,8 +177,10 @@ export function LeadsPage() {
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [executiveFilter, setExecutiveFilter] = useState<string>('all');
   const [showOnlyMyLeads, setShowOnlyMyLeads] = useState(
-    normalizedRole === 'sales_executive'
+    !canViewAllLeads || leadPerspective === 'self' || isExecutiveRole
   );
+
+  const effectiveShowOnlyMyLeads = !canViewAllLeads || showOnlyMyLeads;
 
   const hasActiveFilters = Boolean(
     searchTerm.trim() ||
@@ -190,24 +200,20 @@ export function LeadsPage() {
     setCustomStartDate('');
     setCustomEndDate('');
     setExecutiveFilter('all');
-    setShowOnlyMyLeads(normalizedRole === 'sales_executive');
+    setShowOnlyMyLeads(!canViewAllLeads || leadPerspective === 'self' || isExecutiveRole);
   };
 
   // Dashboard Stats using optimized query
   const statsData = useQuery(api.leads.getDashboardStats, 
     profile?.tenant_id ? { 
       tenant_id: profile.tenant_id as Id<"tenants">,
-      executive_id: showOnlyMyLeads ? profile.id as Id<"profiles"> : (executiveFilter !== 'all' ? executiveFilter : undefined),
+      executive_id: effectiveShowOnlyMyLeads ? profile.id as Id<"profiles"> : (executiveFilter !== 'all' ? executiveFilter : undefined),
       dateFilter,
       startDate: customStartDate || undefined,
       endDate: customEndDate || undefined,
       callerProfileId: profile.id as Id<"profiles">
     } : "skip"
   );
-
-  // Permissions (defined early so useQuery hooks below can use them)
-  const canCreateLead = ['super_admin', 'admin', 'team_leader', 'sales_executive'].includes(normalizedRole);
-  const canViewAllLeads = ['super_admin', 'admin', 'team_leader', 'director'].includes(normalizedRole);
 
   // Per-executive lead stats (only for roles that can see all leads)
   const executiveStats = useQuery(
@@ -266,7 +272,7 @@ export function LeadsPage() {
     api.leads.listLeadsByTenant,
     profile?.tenant_id ? { 
       tenant_id: profile.tenant_id as Id<"tenants">,
-      showOnlyMyLeads,
+      showOnlyMyLeads: effectiveShowOnlyMyLeads,
       profileId: profile.id as Id<"profiles">,
       statusFilter,
       scoreFilter,
@@ -282,6 +288,11 @@ export function LeadsPage() {
   // Client-side filtering ensures instant response and keeps table & cards in sync
   const leads = useMemo(() => {
     let list: LeadWithRelations[] = Array.isArray(rawLeads) ? (rawLeads as LeadWithRelations[]) : [];
+
+    // Data isolation defense: executives and self-perspective roles only ever see assigned leads
+    if (!canViewAllLeads && profile?.id) {
+      list = list.filter(l => String(l.sales_executive_id) === String(profile.id));
+    }
 
     // Status filter
     if (statusFilter && statusFilter !== 'all') {
@@ -558,6 +569,10 @@ export function LeadsPage() {
   };
 
   const handleCreateLead = () => {
+    if (!canCreateLead) {
+      toast.error('You do not have permission to create leads.');
+      return;
+    }
     const totalLeadsCount = statsData?.totalLeads ?? statsData?.total_leads ?? (rawLeads ? rawLeads.length : 0);
     if (isFreePlan && totalLeadsCount >= 1000) {
       if (isSuperAdmin) {
@@ -576,6 +591,10 @@ export function LeadsPage() {
   };
 
   const handleEditLead = (lead: LeadWithRelations) => {
+    if (!canEditLead) {
+      toast.error('You have View-Only access. You do not have permission to edit lead information.');
+      return;
+    }
     setSelectedLead(lead);
     setIsFormModalOpen(true);
   };
@@ -587,7 +606,7 @@ export function LeadsPage() {
 
   const handleExportCSV = () => {
     if (!isSuperAdmin) {
-      toast.error('Only Super Admin can export leads.');
+      toast.error('Data Protection Policy: Only Super Admin is authorized to export leads in bulk.');
       return;
     }
     if (leads.length === 0) return;
@@ -674,8 +693,8 @@ export function LeadsPage() {
   };
 
   const handleDeleteLead = async (leadId: string) => {
-    if (!isSuperAdmin) {
-      toast.error('Only Super Admin can delete leads.');
+    if (!canDeleteLead) {
+      toast.error('You do not have permission to delete leads.');
       return;
     }
 
@@ -699,8 +718,8 @@ export function LeadsPage() {
   };
 
   const handleBulkDelete = async () => {
-    if (!isSuperAdmin) {
-      toast.error('Only Super Admin can delete leads.');
+    if (!canDeleteLead) {
+      toast.error('You do not have permission to delete leads.');
       return;
     }
 
@@ -864,25 +883,26 @@ export function LeadsPage() {
         </div>
 
         <div className="flex items-center gap-4">
-
-          {canCreateLead && (
-            <div className="flex gap-2">
-              {isSuperAdmin && (
-                <Button variant="outline" onClick={handleExportCSV} className="hidden md:flex">
-                  <Download size={18} className="mr-2" />
-                  Export CSV
+          <div className="flex gap-2">
+            {canExportLeads && (
+              <Button variant="outline" onClick={handleExportCSV} className="hidden md:flex">
+                <Download size={18} className="mr-2" />
+                Export CSV
+              </Button>
+            )}
+            {canCreateLead && (
+              <>
+                <Button variant="outline" onClick={handleBulkImport} className="hidden md:flex">
+                  <Upload size={18} className="mr-2" />
+                  Import
                 </Button>
-              )}
-              <Button variant="outline" onClick={handleBulkImport} className="hidden md:flex">
-                <Upload size={18} className="mr-2" />
-                Import
-              </Button>
-              <Button variant="primary" onClick={handleCreateLead} className="hidden md:flex">
-                <Plus size={18} className="mr-2" />
-                Create Lead
-              </Button>
-            </div>
-          )}
+                <Button variant="primary" onClick={handleCreateLead} className="hidden md:flex">
+                  <Plus size={18} className="mr-2" />
+                  Create Lead
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1193,24 +1213,28 @@ export function LeadsPage() {
             {selectedLeadIds.length} Selected
           </span>
           <div className="h-4 w-px bg-gray-300 dark:bg-gray-600 shrink-0"></div>
-          {['admin', 'super_admin', 'director', 'team_leader'].includes(profile?.role || '') && (
+          {canAssignLeads && (
             <Button size="sm" variant="primary" onClick={() => setIsAssignModalOpen(true)} className="whitespace-nowrap text-xs shrink-0">
               <UserPlus size={14} className="mr-1.5" />
               Assign Executive
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => setIsProjectModalOpen(true)} className="whitespace-nowrap text-xs shrink-0">
-            <Building size={14} className="mr-1.5" />
-            Assign Project
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setIsStatusModalOpen(true)} className="whitespace-nowrap text-xs shrink-0">
-            <RefreshCw size={14} className="mr-1.5" />
-            Change Status
-          </Button>
+          {canEditLead && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => setIsProjectModalOpen(true)} className="whitespace-nowrap text-xs shrink-0">
+                <Building size={14} className="mr-1.5" />
+                Assign Project
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setIsStatusModalOpen(true)} className="whitespace-nowrap text-xs shrink-0">
+                <RefreshCw size={14} className="mr-1.5" />
+                Change Status
+              </Button>
+            </>
+          )}
           <Button size="sm" variant="ghost" className="text-red-500 hover:text-red-600 whitespace-nowrap text-xs shrink-0" onClick={() => setSelectedLeadIds([])}>
             Cancel
           </Button>
-          {isSuperAdmin && (
+          {canDeleteLead && (
             <Button 
               size="sm" 
               variant="danger" 
@@ -1408,7 +1432,7 @@ export function LeadsPage() {
                               )}
                               <ActionMenu
                                 actions={[
-                                  ...(lead.lead_status !== 'Converted' ? [{
+                                  ...(canEditLead && lead.lead_status !== 'Converted' ? [{
                                     label: 'Edit',
                                     icon: Edit,
                                     onClick: () => handleEditLead(lead)
@@ -1428,7 +1452,7 @@ export function LeadsPage() {
                                      icon: RefreshCw,
                                      onClick: () => handleReopenLead(lead.id)
                                    }] : []),
-                                  ...(isSuperAdmin ? [{
+                                  ...(canDeleteLead ? [{
                                     label: 'Delete',
                                     icon: Trash2,
                                     variant: 'danger' as const,
@@ -1821,7 +1845,7 @@ export function LeadsPage() {
                         >
                           <MessageSquare size={14} />
                         </a>
-                        {lead.lead_status !== 'Converted' ? (
+                        {canEditLead && lead.lead_status !== 'Converted' ? (
                           <button
                             type="button"
                             onClick={() => handleEditLead(lead)}
@@ -1830,7 +1854,7 @@ export function LeadsPage() {
                           >
                             <Edit size={14} />
                           </button>
-                        ) : (
+                        ) : lead.lead_status === 'Converted' ? (
                           <button
                             type="button"
                             onClick={() => navigate('/sales')}
@@ -1839,7 +1863,7 @@ export function LeadsPage() {
                           >
                             <TrendingUp size={12} /> Sales
                           </button>
-                        )}
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => handleViewDetails(lead)}

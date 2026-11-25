@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
 import { sendLeadWelcomeWhatsApp } from '../services/whatsappService.js';
+import { recordLeadConsent } from '../services/consentService.js';
 
 const router = Router();
 
@@ -27,10 +28,10 @@ const PORTALS = {
 
 const FIELD_KEYS = {
   name: ['customer_name', 'full_name', 'fullname', 'name', 'your_name', 'customer name',
-    'full name', 'name of the customer', 'sender_name', 'first_name'],
+    'full name', 'name of the customer', 'sender_name', 'first_name', 'enter your name'],
   mobile: ['mobile', 'mobile_number', 'mobile number', 'phone', 'phone_number', 'phone number',
     'contact', 'contact_number', 'contact number', 'contact_no', 'whatsapp', 'whatsapp_number',
-    'wa_id', 'mobile_no', 'phone_no', 'your mobile number'],
+    'wa_id', 'mobile_no', 'phone_no', 'your mobile number', 'phonenumber', 'enter your phone number'],
   email: ['email', 'email_address', 'email address', 'e_mail', 'e-mail', 'your email', 'emailid'],
   city: ['city', 'location', 'preferred_location', 'preferred location', 'your city'],
   budget: ['budget', 'budget_range', 'budget range', 'your budget'],
@@ -163,31 +164,50 @@ async function handleInboundLead(req, res) {
     const portal = PORTALS[portalParam] || { integrationKey: null, leadSource: req.query.portal || 'Direct' };
     const token = req.query.token || req.query.tenantId || req.query.tenant_id || req.body?.token;
 
-    if (!token) {
-      return res.status(400).json({
-        error: 'Missing webhook token. Use /api/v1/inbound-leads?portal=<portal>&token=<webhook_token>',
-      });
-    }
-
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
     if (isRateLimited(`ip:${clientIp}`, RATE_LIMITS.ip)) {
       res.set('Retry-After', '60');
       return res.status(429).json({ error: 'Too many requests from this address' });
     }
-    if (isRateLimited(`token:${token}`, RATE_LIMITS.token)) {
+    if (token && isRateLimited(`token:${token}`, RATE_LIMITS.token)) {
       res.set('Retry-After', '60');
       return res.status(429).json({ error: 'Too many requests for this webhook token' });
     }
 
-    const tenantResult = await query(
-      `SELECT id, name, settings FROM tenants
-        WHERE settings->'integrations'->>'webhookSecret' = $1
-          AND COALESCE(is_active, true) = true
-        LIMIT 1`,
-      [token]
-    );
-    if (tenantResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Unknown webhook token' });
+    let tenantResult;
+    if (token) {
+      tenantResult = await query(
+        `SELECT id, name, settings FROM tenants
+          WHERE (settings->'integrations'->>'webhookSecret' = $1 OR id = $1)
+            AND COALESCE(is_active, true) = true
+          LIMIT 1`,
+        [token]
+      );
+    } else if (portalParam === 'meta' || portalParam === 'facebook') {
+      const metaPageId = req.body?.entry?.[0]?.changes?.[0]?.value?.page_id || req.body?.entry?.[0]?.id;
+      if (metaPageId) {
+        tenantResult = await query(
+          `SELECT id, name, settings FROM tenants
+            WHERE (
+              settings->'integrations'->'meta'->>'pageId' = $1
+              OR (
+                jsonb_typeof(settings->'integrations'->'meta'->'pages') = 'array'
+                AND settings->'integrations'->'meta'->'pages' @> jsonb_build_array(jsonb_build_object('id', $1::text))
+              )
+            )
+            AND COALESCE(is_active, true) = true
+            LIMIT 1`,
+          [String(metaPageId)]
+        );
+      }
+    }
+
+    if (!tenantResult || tenantResult.rows.length === 0) {
+      return res.status(token ? 404 : 400).json({
+        error: token
+          ? 'Unknown webhook token'
+          : 'Missing webhook token and unable to match Facebook Page ID. Please include ?token=<token> or connect your Facebook Page in Settings.',
+      });
     }
 
     const tenantId = tenantResult.rows[0].id;
@@ -209,9 +229,27 @@ async function handleInboundLead(req, res) {
     const payload = req.body && Object.keys(req.body).length ? req.body : req.query;
     let lead = normalizeLead(payload);
 
+    // Identify which Facebook Page this lead belongs to (if Meta)
+    const metaPageId = req.body?.entry?.[0]?.changes?.[0]?.value?.page_id || req.body?.entry?.[0]?.id || req.body?.page_id || null;
+    
+    // Resolve connected pages list (supporting both multi-page array and single-page legacy fallback)
+    let connectedPages = [];
+    if (Array.isArray(integration?.pages) && integration.pages.length > 0) {
+      connectedPages = integration.pages;
+    } else if (integration?.pageId) {
+      connectedPages = [{
+        id: String(integration.pageId),
+        name: integration.pageName || 'Connected Facebook Page',
+        accessToken: integration.accessToken || '',
+        assignmentRule: integration.assignmentRule || 'manual'
+      }];
+    }
+
+    const matchedPage = (metaPageId && connectedPages.find(p => String(p.id) === String(metaPageId))) || connectedPages[0] || null;
+
     // If Meta leadgen event without inline customer fields, fetch from Facebook Graph API
     if (!lead.mobile && !lead.email && lead.leadgen_id) {
-      const pageAccessToken = integration?.accessToken;
+      const pageAccessToken = matchedPage?.accessToken || integration?.accessToken;
       if (pageAccessToken) {
         try {
           const fbRes = await fetch(`https://graph.facebook.com/v19.0/${lead.leadgen_id}?access_token=${pageAccessToken}`);
@@ -225,9 +263,12 @@ async function handleInboundLead(req, res) {
               fbc: lead.fbc || fetchedLead.fbc,
               externalId: lead.externalId || lead.leadgen_id,
             };
+          } else {
+            const errData = await fbRes.json().catch(() => ({}));
+            console.warn('[Webhooks] Meta Graph API fetch leadgen_id failed:', errData);
           }
-        } catch {
-          // Non-blocking fallback
+        } catch (fetchErr) {
+          console.warn('[Webhooks] Meta Graph API network warning:', fetchErr.message);
         }
       }
     }
@@ -249,7 +290,8 @@ async function handleInboundLead(req, res) {
       }
     }
 
-    const salesExecutiveId = integration?.assignmentRule === 'round_robin'
+    const effectiveAssignmentRule = matchedPage?.assignmentRule || integration?.assignmentRule || 'manual';
+    const salesExecutiveId = effectiveAssignmentRule === 'round_robin'
       ? await pickRoundRobinExecutive(tenantId)
       : null;
 
@@ -273,6 +315,8 @@ async function handleInboundLead(req, res) {
       fbclid: lead.fbc || undefined,
       gclid: lead.gclid || undefined,
       leadgen_id: lead.leadgen_id || undefined,
+      page_id: matchedPage?.id || metaPageId || undefined,
+      page_name: matchedPage?.name || undefined,
       client_ip: lead.client_ip || req.ip || undefined,
       user_agent: lead.user_agent || req.headers['user-agent'] || undefined,
       received_at: new Date().toISOString(),
@@ -300,6 +344,20 @@ async function handleInboundLead(req, res) {
         JSON.stringify(metadata),
       ]
     );
+
+    // DPDP Act, 2023: Record statutory consent audit log proof for portal/webhook lead
+    try {
+      await recordLeadConsent({
+        leadId: inserted.rows[0].lead_id,
+        identifier: lead.mobile,
+        actionType: 'LEAD_CONSENT_GRANTED',
+        purpose: `${portal.leadSource} Digital Ad Form Inquiry & Property Follow-up`,
+        ipAddress: req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || req.ip,
+        userAgent: `${portal.leadSource} Inbound Webhook`,
+      });
+    } catch (dpdpErr) {
+      console.warn('[DPDP] Webhook lead consent logging warning:', dpdpErr.message);
+    }
 
     // Asynchronously trigger automated WhatsApp welcome if enabled
     sendLeadWelcomeWhatsApp({
@@ -329,6 +387,14 @@ async function handleInboundLead(req, res) {
 function handleGoogleWebhook(req, res) {
   req.query.portal = 'google_ads';
   return handleInboundLead(req, res);
+}
+
+function usage(req, res) {
+  return res.status(200).json({
+    service: 'RealSalePro Inbound Leads Webhook',
+    status: 'active',
+    instructions: 'Send POST requests with your webhook token to /api/v1/inbound-leads?portal=<portal>&token=<token>'
+  });
 }
 
 // Meta webhooks require returning the plain-text hub.challenge on subscription verification

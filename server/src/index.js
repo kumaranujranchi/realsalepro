@@ -8,6 +8,7 @@ import leadRoutes from './routes/leads.js';
 import saleRoutes from './routes/sales.js';
 import projectRoutes from './routes/projects.js';
 import siteVisitRoutes from './routes/site_visits.js';
+import reportRoutes from './routes/reports.js';
 import targetRoutes from './routes/targets.js';
 import miscRoutes from './routes/misc.js';
 import subscriptionRoutes from './routes/subscriptions.js';
@@ -17,6 +18,8 @@ import capiRoutes from './routes/capi.js';
 import metaRoutes from './routes/meta.js';
 import whatsappRoutes from './routes/whatsapp.js';
 import devRoutes, { isDevRoleSwitchEnabled } from './routes/dev.js';
+import aiRoutes from './routes/ai.js';
+import consentRoutes from './routes/consent.js';
 import { enforceTenantScope, requireAuth } from './middleware/auth.js';
 import { pool } from './db/index.js';
 
@@ -81,6 +84,30 @@ if (isDevRoleSwitchEnabled()) {
   console.warn('🧪 Dev role switcher enabled at /api/dev (localhost only). Never enable this in production.');
 }
 
+// Public DPDP Act (India) Consent & Preferences Logging API
+app.use('/api/v1/consent', consentRoutes);
+app.use('/api/consent', consentRoutes);
+
+// File Upload & Storage resolver (Public upload endpoint for avatars, receipts, and brand assets)
+app.post('/api/files/upload', (req, res) => {
+  try {
+    const fileData = req.body?.file || req.body?.data || req.body?.image;
+    const storageId = `file_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const url = fileData || `/api/files/${storageId}`;
+    return res.json({ storageId, url });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/files/:id', (req, res) => {
+  const { id } = req.params;
+  if (id && (id.startsWith('http://') || id.startsWith('https://') || id.startsWith('data:'))) {
+    return res.redirect(id);
+  }
+  return res.json({ url: id });
+});
+
 // Everything below requires a valid session token, and tenant-scoped
 // requests are pinned to the caller's own tenant.
 app.use('/api', requireAuth, enforceTenantScope);
@@ -91,12 +118,14 @@ app.use('/api/leads', leadRoutes);
 app.use('/api/sales', saleRoutes);
 app.use('/api/projects', projectRoutes);
 app.use('/api/site-visits', siteVisitRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api/targets', targetRoutes);
 app.use('/api/misc', miscRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/api/capi', capiRoutes);
 app.use('/api/meta', metaRoutes);
+app.use('/api/ai', aiRoutes);
 
 // Global Error Handler
 app.use((err, req, res, next) => {
@@ -120,6 +149,14 @@ app.listen(PORT, async () => {
     console.log('✔ RealSalePro In-House WhatsApp Cloud Engine & Schema initialized');
   } catch (err) {
     console.error('WhatsApp schema initialization error:', err.message);
+  }
+
+  // Initialize DPDP Act (India) Consent Audit Ledger & Schema
+  try {
+    const { initConsentSchema } = await import('./services/consentService.js');
+    await initConsentSchema();
+  } catch (err) {
+    console.error('DPDP Consent schema initialization error:', err.message);
   }
 
   // Initialize Inactivity Schema & Automated 30-Day Inactivity Scheduler

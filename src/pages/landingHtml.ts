@@ -52,6 +52,7 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
       <nav class="nav__links" aria-label="Primary">
         <a href="#features">Features</a>
         <a href="#pricing">Pricing</a>
+        <a href="#blog">Blog</a>
         <a href="#faq">FAQ</a>
       </nav>
       <div class="nav__actions">
@@ -67,6 +68,7 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
     <div class="nav__mobile" id="mobileMenu" hidden>
       <a href="#features">Features</a>
       <a href="#pricing">Pricing</a>
+      <a href="#blog">Blog</a>
       <a href="#faq">FAQ</a>
       <a href="https://realsalepro.com/login">Log in</a>
       <a class="btn btn--primary" href="https://realsalepro.com/register">Start free <svg class="icon"><use href="#i-arrow"/></svg></a>
@@ -105,16 +107,16 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
             <a class="btn btn--primary btn--lg" href="https://realsalepro.com/register">
               <span>Start free — no card</span><svg class="icon"><use href="#i-arrow"/></svg>
             </a>
-            <a class="btn btn--ghost btn--lg" href="mailto:support@realsalepro.com?subject=Demo%20request%20—%20RealSalePro">
+            <a class="btn btn--ghost btn--lg" href="https://wa.me/917079737773?text=Namaste%20Rahul!%20I%20would%20like%20to%20schedule%20a%2015-minute%20live%20demo%20of%20RealSalePro." target="_blank" rel="noopener">
               <span class="btn__play"><svg class="icon"><use href="#i-play"/></svg></span>
-              <span>Book a demo</span>
+              <span>Schedule Live Demo</span>
             </a>
           </div>
 
           <ul class="hero__facts" data-reveal data-reveal-delay="320" style="margin-top: 48px !important; padding-top: 32px !important; border-top: 1px solid rgba(255, 255, 255, 0.14) !important;">
-            <li><b>₹0</b><span>Free forever plan</span></li>
-            <li><b>1,000</b><span>Lead capacity</span></li>
-            <li><b>4.8<span class="star">★</span></b><span>1,056 reviews</span></li>
+            <li><b>₹0</b><span>Free forever tier</span></li>
+            <li><b>1,000</b><span>Free lead capacity</span></li>
+            <li><b>100%</b><span>Indian Real Estate Ready</span></li>
           </ul>
 
           <div class="hero__proof" data-reveal data-reveal-delay="380">
@@ -124,7 +126,7 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
               <i style="--av:linear-gradient(135deg,#8fb7ff,#3f6fd8)">NP</i>
               <i style="--av:linear-gradient(135deg,#c0f08a,#79b131)">VJ</i>
             </span>
-            <p>Trusted by <strong>10,000+ users</strong> and 50+ developer teams across India.</p>
+            <p>Trusted by <strong>50+ builder &amp; broker teams</strong> managing ₹100 Cr+ inventory.</p>
           </div>
         </div>
 
@@ -660,79 +662,62 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
         </div>
 
         <div class="int-grid" data-int-grid>
-          <a class="int" data-cat="ads" href="https://realsalepro.com/integration" data-reveal>
-            <span class="int__logo"><img src="/assets/img/facebook_ads.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="ads" href="/integration" data-reveal>
             <span class="int__logo"><img src="/assets/img/facebook_ads.webp" alt="Meta Facebook Ads Lead Sync" width="22" height="22" loading="lazy" /></span>
             <div><strong>Meta Ads</strong><em>Facebook &amp; Instagram leads</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="ads" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="30">
-            <span class="int__logo"><img src="/assets/img/google_ads.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="ads" href="/integration" data-reveal data-reveal-delay="30">
             <span class="int__logo"><img src="/assets/img/google_ads.webp" alt="Google Ads Lead Generation" width="22" height="22" loading="lazy" /></span>
             <div><strong>Google Ads</strong><em>Search, Maps &amp; display</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="portals" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="60">
-            <span class="int__logo"><img src="/assets/img/magicbricks.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="portals" href="/integration" data-reveal data-reveal-delay="60">
             <span class="int__logo"><img src="/assets/img/magicbricks.webp" alt="Magicbricks Real Estate Lead Sync" width="22" height="22" loading="lazy" /></span>
             <div><strong>Magicbricks</strong><em>Property portal leads</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="portals" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="90">
-            <span class="int__logo"><img src="/assets/img/99acres.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="portals" href="/integration" data-reveal data-reveal-delay="90">
             <span class="int__logo"><img src="/assets/img/99acres.webp" alt="99acres Property Portal Integration" width="22" height="22" loading="lazy" /></span>
             <div><strong>99acres</strong><em>Listings &amp; buyer enquiries</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="portals" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="120">
-            <span class="int__logo"><img src="/assets/img/hosing.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="portals" href="/integration" data-reveal data-reveal-delay="120">
             <span class="int__logo"><img src="/assets/img/hosing.webp" alt="Housing.com Lead Webhook Integration" width="22" height="22" loading="lazy" /></span>
             <div><strong>Housing.com</strong><em>Property page leads</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="chat" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="150">
-            <span class="int__logo"><img src="/assets/img/whatsApp.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="chat" href="/integration" data-reveal data-reveal-delay="150">
             <span class="int__logo"><img src="/assets/img/whatsApp.webp" alt="WhatsApp Business API Automation" width="22" height="22" loading="lazy" /></span>
             <div><strong>WhatsApp Business</strong><em>Chatbots &amp; auto-welcome</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="forms" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="80">
-            <span class="int__logo"><img src="/assets/img/Googlesheet.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="forms" href="/integration" data-reveal data-reveal-delay="80">
             <span class="int__logo"><img src="/assets/img/Googlesheet.webp" alt="Google Sheets 2-Way CRM Sync" width="22" height="22" loading="lazy" /></span>
             <div><strong>Google Sheets</strong><em>Offline &amp; walk-in data</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="forms" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="110">
-            <span class="int__logo"><img src="/assets/img/google_form.webp" alt="" width="22" height="22" loading="lazy" /></span>
           <a class="int" data-cat="forms" href="/integration" data-reveal data-reveal-delay="110">
             <span class="int__logo"><img src="/assets/img/google_form.webp" alt="Google Forms Auto Lead Ingestion" width="22" height="22" loading="lazy" /></span>
             <div><strong>Google Forms</strong><em>Contact &amp; survey forms</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="forms" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="140">
           <a class="int" data-cat="forms" href="/integration" data-reveal data-reveal-delay="140">
             <span class="int__logo"><svg class="icon"><use href="#i-globe"/></svg></span>
             <div><strong>WordPress</strong><em>Website forms · webhook</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="forms" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="170">
+          <a class="int" data-cat="forms" href="/integration" data-reveal data-reveal-delay="170">
             <span class="int__logo"><svg class="icon"><use href="#i-grid"/></svg></span>
             <div><strong>Webflow</strong><em>Website forms · webhook</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="chat" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="150">
+          <a class="int" data-cat="chat" href="/integration" data-reveal data-reveal-delay="150">
             <span class="int__logo"><svg class="icon"><use href="#i-bolt"/></svg></span>
             <div><strong>Zapier</strong><em>Connect anything</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
           </a>
-          <a class="int" data-cat="chat" href="https://realsalepro.com/integration" data-reveal data-reveal-delay="180">
+          <a class="int" data-cat="chat" href="/integration" data-reveal data-reveal-delay="180">
             <span class="int__logo"><svg class="icon"><use href="#i-link"/></svg></span>
             <div><strong>Webhooks &amp; API</strong><em>Custom landing pages</em></div>
             <svg class="icon int__go"><use href="#i-arrow-ur"/></svg>
@@ -931,11 +916,11 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
         </p>
 
         <div class="stats" data-reveal data-reveal-delay="80">
-          <div class="stat"><b data-count="4.8" data-decimals="1">4.8</b><span>Average rating</span></div>
-          <div class="stat"><b data-count="1056">1,056</b><span>Customer reviews</span></div>
-          <div class="stat"><b data-count="10000" data-suffix="+">10,000+</b><span>Active users</span></div>
-          <div class="stat"><b data-count="50" data-suffix="+">50+</b><span>Developers onboard</span></div>
-          <div class="stat"><b>₹0</b><span>To get started</span></div>
+          <div class="stat"><b data-count="50" data-suffix="+">50+</b><span>Developer Teams</span></div>
+          <div class="stat"><b data-count="100" data-prefix="₹" data-suffix=" Cr+">₹100 Cr+</b><span>Inventory Tracked</span></div>
+          <div class="stat"><b data-count="30" data-suffix="s">&lt;30s</b><span>Lead Sync Speed</span></div>
+          <div class="stat"><b data-count="99.9" data-suffix="%">99.9%</b><span>Cloud Reliability</span></div>
+          <div class="stat"><b>₹0</b><span>Free Forever Tier</span></div>
         </div>
       </div>
     </section>
@@ -983,7 +968,7 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
             <div class="price__amount">
               <b data-price>₹1,000</b><em>/month</em>
             </div>
-            <p class="price__desc" data-price-note>Billed ₹12,000 annually — save 33%.</p>
+            <p class="price__desc" data-price-note><strike style="opacity: 0.6; margin-right: 4px;">₹1,500</strike> Billed ₹12,000 annually — <strong>save 33%</strong> off monthly rate.</p>
             <a class="btn btn--primary btn--block" href="/pricing" style="margin-top: 22px !important; margin-bottom: 26px !important;">Upgrade to Pro <svg class="icon"><use href="#i-arrow"/></svg></a>
             <ul class="price__list" style="display: grid !important; gap: 13px !important; margin-top: 0 !important; padding: 0 !important;">
               <li><svg class="icon"><use href="#i-check"/></svg> Everything in Free</li>
@@ -1100,6 +1085,68 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
               <span>Enterprise Database Integration</span> &rarr;
             </div>
           </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ KNOWLEDGE HUB & BLOG ============ -->
+    <section class="section section--paper" id="blog" style="border-top: 1px solid rgba(10,32,24,0.06); padding: 80px 0; background: #ffffff;">
+      <div class="container">
+        <header class="sec-head" style="max-width: 720px; margin-bottom: 48px;">
+          <p class="eyebrow" data-reveal><span class="eyebrow__no">09</span> Knowledge Hub &amp; Compliance</p>
+          <h2 class="sec-head__title" data-reveal data-reveal-delay="60">Insights for Indian<br /><em>Real Estate Leaders</em>.</h2>
+          <p class="sec-head__lede" data-reveal data-reveal-delay="120">
+            Legal breakdowns, regulatory guides, and growth playbooks tailored for builders, developers, and property brokers.
+          </p>
+        </header>
+
+        <div style="display: grid; grid-template-columns: 1fr; gap: 32px;" data-reveal data-reveal-delay="180">
+          <article style="background: linear-gradient(135deg, #04140e 0%, #08261b 100%); border: 1px solid rgba(16,185,129,0.3); border-radius: 28px; padding: 36px 32px; color: #ffffff; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; box-shadow: 0 20px 50px rgba(4,20,14,0.18);">
+            <div style="position: absolute; right: -40px; top: -40px; width: 220px; height: 220px; background: radial-gradient(circle, rgba(16,185,129,0.15) 0%, transparent 70%); pointer-events: none;"></div>
+            <div>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 18px;">
+                <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.4);">
+                  🇮🇳 DPDP Act 2023 Statutory Guide
+                </span>
+                <span style="font-size: 12px; color: rgba(255,255,255,0.6); font-weight: 500;">6 min read • Updated Nov 2026</span>
+              </div>
+
+              <h3 style="font-family: var(--font-display); font-size: clamp(22px, 3.5vw, 32px); font-weight: 800; color: #ffffff; line-height: 1.25; margin-bottom: 14px;">
+                DPDP Act (India) for Real Estate: Are You a Data Fiduciary or Processor?
+              </h3>
+
+              <p style="font-size: 15px; color: rgba(255,255,255,0.8); line-height: 1.65; max-width: 820px; margin-bottom: 24px;">
+                How India's Digital Personal Data Protection Act, 2023 impacts real estate developers and brokers. Clear breakdown of the 3 statutory roles, why buying leaked Excel lead lists is now illegal, penalties up to ₹250 Crores, and the mandatory Data Processing Agreement (DPA).
+              </p>
+
+              <!-- Role Highlights Matrix -->
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 28px;">
+                <div style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px 16px;">
+                  <span style="font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #fbbf24;">Builder / Broker</span>
+                  <div style="font-size: 15px; font-weight: 700; color: #ffffff; margin-top: 2px;">Data Fiduciary</div>
+                  <p style="font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 4px; line-height: 1.4;">Collects consent, owns lead intent, strictly liable for lawful lead acquisition.</p>
+                </div>
+                <div style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px 16px;">
+                  <span style="font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399;">RealSalePro CRM</span>
+                  <div style="font-size: 15px; font-weight: 700; color: #ffffff; margin-top: 2px;">Data Processor</div>
+                  <p style="font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 4px; line-height: 1.4;">Secures, encrypts, and hosts records on AWS Mumbai strictly under a binding DPA.</p>
+                </div>
+                <div style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px 16px;">
+                  <span style="font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #60a5fa;">Homebuyer / Investor</span>
+                  <div style="font-size: 15px; font-weight: 700; color: #ffffff; margin-top: 2px;">Data Principal</div>
+                  <p style="font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 4px; line-height: 1.4;">Holds statutory rights to access, update, and demand total erasure of their details.</p>
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1);">
+              <a href="/blog/dpdp-act-real-estate-data-fiduciary-vs-processor" class="btn btn--primary" style="font-size: 14px; padding: 12px 24px; font-weight: 700; text-decoration: none;">
+                <span>Read Full Compliance Guide</span>
+                <svg class="icon"><use href="#i-arrow"/></svg>
+              </a>
+              <span style="font-size: 12px; color: rgba(255,255,255,0.5);">Compliant with DPDP Act, 2023 &amp; IT Act, 2000</span>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -1233,10 +1280,7 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
         <div class="footer__col">
           <h3>Company</h3>
           <a href="#stories">About us</a>
-          <a href="https://realsalepro.com/referral-program">Refer &amp; earn</a>
-          <a href="https://realsalepro.com/contact">Careers</a>
-          <a href="https://realsalepro.com/contact">Contact</a>
-          <a href="https://realsalepro.com/pricing">Pricing</a>
+          <a href="/blog/dpdp-act-real-estate-data-fiduciary-vs-processor">DPDP Compliance Guide</a>
           <a href="/referral-program">Refer &amp; earn</a>
           <a href="/affiliate/terms">Affiliate Program</a>
           <a href="/contact">Contact Support</a>
@@ -1256,20 +1300,14 @@ export const landingHtml = `  <!-- ============ ICON SPRITE ============ -->
       <div class="footer__wordmark" aria-hidden="true">RealSalePro</div>
 
       <div class="footer__bottom">
-        <p>© <span id="year">2025</span> RealSalePro. All rights reserved.</p>
-        <p>© <span id="year">2026</span> RealSalePro. All rights reserved.</p>
+        <p>© <span id="year">2026</span> RealSalePro · Powered by Synergy Brand Architect · AWS Mumbai Cloud Infrastructure · In Statutory Compliance with Digital Personal Data Protection (DPDP) Act, 2023 &amp; IT Act, 2000.</p>
         <div class="footer__legal">
-          <a href="https://realsalepro.com/privacy">Privacy Policy</a>
-          <a href="https://realsalepro.com/terms">Terms of Service</a>
-          <a href="https://realsalepro.com/refund-policy">Refund Policy</a>
-          <a href="https://realsalepro.com/shipping-policy">Shipping Policy</a>
-          <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer">Sitemap</a>
           <a href="/privacy">Privacy Policy</a>
+          <a href="/data-deletion">Data Erasure (DPDP)</a>
           <a href="/terms">Terms of Service</a>
           <a href="/refund-policy">Refund Policy</a>
           <a href="/shipping-policy">Shipping Policy</a>
           <a href="/sitemap">Site Map</a>
-          <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer">XML Sitemap</a>
         </div>
       </div>
     </div>

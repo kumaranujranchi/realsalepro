@@ -177,7 +177,7 @@ export function PricingPage() {
         subscription_id: subscription.razorpay_subscription_id,
         name: 'RealSalePro',
         description: `${planName} Subscription`,
-        image: tenant.settings?.appearance?.logo_url || tenant.settings?.company_profile?.logo_url || undefined,
+        image: 'https://realsalepro.com/images/RealSalePro_Favicon.png',
         prefill: {
           name: tenant.name,
           email: user.email,
@@ -934,10 +934,11 @@ export function PricingPage() {
             <p>© {new Date().getFullYear()} RealSalePro. All rights reserved.</p>
             <div className="footer__legal">
               <Link to="/privacy">Privacy Policy</Link>
+              <Link to="/data-deletion">Data Erasure (DPDP)</Link>
               <Link to="/terms">Terms of Service</Link>
               <Link to="/refund-policy">Refund Policy</Link>
               <Link to="/shipping-policy">Shipping Policy</Link>
-              <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer">Sitemap</a>
+              <Link to="/sitemap">Site Map</Link>
             </div>
           </div>
         </div>

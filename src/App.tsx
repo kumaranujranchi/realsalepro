@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Capacitor } from './lib/capacitor';
 import { AuthProvider } from './contexts/AuthContext';
 import { DialogProvider } from './contexts/DialogContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -27,7 +29,9 @@ import { LeadsPage } from './pages/LeadsPage';
 import { CRMDashboardPage } from './pages/CRMDashboardPage';
 import { PipelinePage } from './pages/PipelinePage';
 import { PrivacyPolicy } from './pages/PrivacyPolicy';
+import { DataSubjectRequestPage } from './pages/DataSubjectRequestPage';
 import { TermsOfService } from './pages/TermsOfService';
+import { BlogDPDPPage } from './pages/BlogDPDPPage';
 import { RefundPolicy } from './pages/RefundPolicy';
 import { ShippingPolicy } from './pages/ShippingPolicy';
 import { PricingPage } from './pages/PricingPage';
@@ -52,6 +56,8 @@ import { lazy, Suspense } from 'react';
 // Local-only Dev Mode role switcher. `import.meta.env.DEV` is false in
 // production builds, so this chunk is never emitted or loaded there.
 const DevRoleSwitcher = import.meta.env.DEV ? lazy(() => import('./components/dev/DevRoleSwitcher')) : null;
+import { ConsentAuditPage } from './pages/admin/ConsentAuditPage';
+import { AdminRoleSwitcherBar } from './components/admin/AdminRoleSwitcherBar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FreeCRMPage } from './pages/FreeCRMPage';
 import { ExcelTemplatePage } from './pages/ExcelTemplatePage';
@@ -65,6 +71,49 @@ import { NotFoundPage } from './pages/NotFoundPage';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { TutorialProvider } from './contexts/TutorialContext';
 import { ToastProvider } from './contexts/ToastContext';
+import { Toaster } from 'sonner';
+import { hasConsentFor } from './lib/consentManager';
+import { DPDPCookieBanner } from './components/dpdp/DPDPCookieBanner';
+import { ManageConsentButton } from './components/dpdp/ManageConsentButton';
+
+function GTMPageViewTracker() {
+  const location = useLocation();
+
+  useEffect(() => {
+    const trackPage = () => {
+      // DPDP Act (India) Script Blocking: Non-essential analytics must NOT fire without explicit user consent
+      if (!hasConsentFor('analytics')) {
+        return;
+      }
+      try {
+        if (typeof window !== 'undefined' && (window as any).dataLayer) {
+          (window as any).dataLayer.push({
+            event: 'page_view',
+            page_path: location.pathname + location.search,
+            page_location: window.location.href,
+            page_title: document.title,
+          });
+        }
+      } catch {
+        // Ignore tracking errors
+      }
+    };
+
+    trackPage();
+
+    // Listen for consent grant events so if the user clicks Accept while on the page, the initial view fires
+    const handleConsentUpdated = (e: any) => {
+      if (e?.detail?.preferences?.analytics) {
+        trackPage();
+      }
+    };
+
+    window.addEventListener('dpdp_consent_updated', handleConsentUpdated);
+    return () => window.removeEventListener('dpdp_consent_updated', handleConsentUpdated);
+  }, [location]);
+
+  return null;
+}
 
 function App() {
   const location = useLocation();
@@ -81,9 +130,12 @@ function App() {
                 </Suspense>
               )}
               <ErrorBoundary resetKey={location.pathname}>
+                <GTMPageViewTracker />
+                <DPDPCookieBanner />
+                <ManageConsentButton />
                 <Routes>
                 {/* Public Routes */}
-                <Route path="/" element={<LandingPage />} />
+                <Route path="/" element={Capacitor.isNativePlatform() ? <Navigate to="/login" replace /> : <LandingPage />} />
                 <Route path="/free-real-estate-crm" element={<FreeCRMPage />} />
                 <Route path="/templates/real-estate-crm-excel-template" element={<ExcelTemplatePage />} />
                 <Route path="/crm-for-real-estate-brokers" element={<BrokersCRMPage />} />
@@ -93,8 +145,11 @@ function App() {
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/register" element={<RegisterCompanyPage />} />
                 <Route path="/privacy" element={<PrivacyPolicy />} />
-                <Route path="/data-deletion" element={<PrivacyPolicy />} />
+                <Route path="/data-deletion" element={<DataSubjectRequestPage />} />
+                <Route path="/privacy/data-request" element={<DataSubjectRequestPage />} />
                 <Route path="/terms" element={<TermsOfService />} />
+                <Route path="/blog" element={<BlogDPDPPage />} />
+                <Route path="/blog/dpdp-act-real-estate-data-fiduciary-vs-processor" element={<BlogDPDPPage />} />
                 <Route path="/refund-policy" element={<RefundPolicy />} />
                 <Route path="/shipping-policy" element={<ShippingPolicy />} />
                 <Route path="/pricing" element={<PricingPage />} />
@@ -167,6 +222,17 @@ function App() {
                     <ProtectedRoute allowedRoles={['platform_admin']}>
                       <DashboardLayout>
                         <PlatformSupportPage />
+                      </DashboardLayout>
+                    </ProtectedRoute>
+                  }
+                />
+
+                <Route
+                  path="/platform/consent-audit"
+                  element={
+                    <ProtectedRoute allowedRoles={['platform_admin', 'super_admin']}>
+                      <DashboardLayout>
+                        <ConsentAuditPage />
                       </DashboardLayout>
                     </ProtectedRoute>
                   }
@@ -443,6 +509,7 @@ function App() {
               </ErrorBoundary>
             </TutorialProvider>
           </DialogProvider>
+          <Toaster richColors position="top-right" closeButton />
         </ToastProvider>
       </ThemeProvider>
     </AuthProvider>
