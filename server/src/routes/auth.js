@@ -20,9 +20,7 @@ router.post('/login', authRateLimiter, async (req, res) => {
 
     const cleanEmail = email.trim().toLowerCase();
     const lookupEmail = (cleanEmail === 'admin@salespro.com') ? 'admin@realsalepro.com' : cleanEmail;
-    const isSuperAdminEmail = (cleanEmail === 'admin@realsalepro.com' || cleanEmail === 'admin@salespro.com');
-
-    let result = await query(
+    const result = await query(
       `SELECT p.*, t.name as tenant_name, t.slug as tenant_slug, t.settings as tenant_settings, t.subscription_status, t.is_active as tenant_is_active, t.deactivation_reason,
               r.id as role_id_val, r.name as role_name, r.description as role_description, r.permissions as role_permissions, r.is_system as role_is_system
        FROM profiles p
@@ -33,37 +31,8 @@ router.post('/login', authRateLimiter, async (req, res) => {
       [cleanEmail, lookupEmail]
     );
 
-    // Auto-seed admin if missing and default credentials supplied
-    if (result.rows.length === 0 && isSuperAdminEmail) {
-      if (password === 'Admin@123') {
-        let tenantRes = await query(`SELECT id FROM tenants LIMIT 1`);
-        let tenantId = tenantRes.rows[0]?.id;
-        if (!tenantId) {
-          const newTenant = await query(
-            `INSERT INTO tenants (name, slug, settings, subscription_status, plan_tier, is_active)
-             VALUES ('SalesPro Core', 'default-tenant', '{"features": {"crm": true, "inventory": true, "reports": true, "site_visits": true, "incentives": true}}'::jsonb, 'active', 'enterprise', true)
-             RETURNING id`
-          );
-          tenantId = newTenant.rows[0].id;
-        }
-
-        const passwordHash = await bcrypt.hash('Admin@123', 10);
-        const newProfile = await query(
-          `INSERT INTO profiles (user_id, email, password_hash, full_name, employee_id, phone, role, tenant_id, is_active, force_password_change)
-           VALUES ($1, $2, $3, 'Super Admin', 'ADM-001', '+91-0000000000', 'platform_admin', $4, true, false)
-           RETURNING *`,
-          [cleanEmail, cleanEmail, passwordHash, tenantId]
-        );
-        result = await query(
-          `SELECT p.*, t.name as tenant_name, t.slug as tenant_slug, t.settings as tenant_settings, t.subscription_status, t.is_active as tenant_is_active, t.deactivation_reason
-           FROM profiles p
-           LEFT JOIN tenants t ON p.tenant_id = t.id
-           WHERE p.id = $1 LIMIT 1`,
-          [newProfile.rows[0].id]
-        );
-      }
-    }
-
+    // No auto-seeding here: a missing platform admin is created with `npm run create-platform-admin`,
+    // never by logging in with a known default password.
     if (result.rows.length === 0) {
       recordFailedLogin(req, cleanEmail);
       return res.status(401).json({ error: 'Invalid email or password. Please try again.' });
@@ -195,37 +164,7 @@ router.get('/profile', requireAuth, async (req, res) => {
     }
 
     if (result.rows.length === 0) {
-      const targetEmail = (email || userId || '').trim().toLowerCase();
-      const isSuperAdminEmail = (targetEmail === 'admin@realsalepro.com' || targetEmail === 'admin@salespro.com');
-      if (isSuperAdminEmail && isPlatformRole(req.user)) {
-        let tenantRes = await query(`SELECT id FROM tenants LIMIT 1`);
-        let tenantId = tenantRes.rows[0]?.id;
-        if (!tenantId) {
-          const newTenant = await query(
-            `INSERT INTO tenants (name, slug, settings, subscription_status, plan_tier, is_active)
-             VALUES ('SalesPro Core', 'default-tenant', '{"features": {"crm": true, "inventory": true, "reports": true, "site_visits": true, "incentives": true}}'::jsonb, 'active', 'enterprise', true)
-             RETURNING id`
-          );
-          tenantId = newTenant.rows[0].id;
-        }
-
-        const passwordHash = await bcrypt.hash('Admin@123', 10);
-        const newProfile = await query(
-          `INSERT INTO profiles (user_id, email, password, password_hash, full_name, employee_id, phone, role, tenant_id, is_active, force_password_change)
-           VALUES ($1, $2, 'Admin@123', $3, 'Super Admin', 'ADM-001', '+91-0000000000', 'platform_admin', $4, true, false)
-           RETURNING *`,
-          [targetEmail, targetEmail, passwordHash, tenantId]
-        );
-        result = await query(
-          `SELECT p.*, t.name as tenant_name, t.slug as tenant_slug, t.settings as tenant_settings, t.subscription_status
-           FROM profiles p
-           LEFT JOIN tenants t ON p.tenant_id = t.id
-           WHERE p.id = $1 LIMIT 1`,
-          [newProfile.rows[0].id]
-        );
-      } else {
-        return res.json(null);
-      }
+      return res.json(null);
     }
 
     const user = result.rows[0];

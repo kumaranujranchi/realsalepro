@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { query } from '../db/index.js';
 
 // Hostinger SMTP configuration via environment variables
@@ -55,7 +56,9 @@ export async function initInactivitySchema() {
  * Guarantees the admin always receives a password they can immediately log in with.
  */
 export async function getOrGenerateLoginPassword(profile) {
-  if (!profile) return 'Admin@123';
+  // Shown in the email instead of a password when we cannot produce one. Never a real default password.
+  const RESET_HINT = 'Use "Forgot password" on the sign-in page to get a security code';
+  if (!profile) return RESET_HINT;
 
   // 1. If explicit temp/initial password exists, use it
   if (profile.temp_login_password && typeof profile.temp_login_password === 'string' && profile.temp_login_password.trim()) {
@@ -68,8 +71,7 @@ export async function getOrGenerateLoginPassword(profile) {
   }
 
   // 3. Otherwise generate a fresh secure temporary password, update hash and return it
-  const randomSuffix = Math.floor(100000 + Math.random() * 900000);
-  const tempPass = `Rsp@${randomSuffix}`;
+  const tempPass = `Rsp@${crypto.randomBytes(6).toString('base64url')}`;
   try {
     const passwordHash = await bcrypt.hash(tempPass, 10);
     await query(
@@ -79,7 +81,7 @@ export async function getOrGenerateLoginPassword(profile) {
     return tempPass;
   } catch (err) {
     console.error(`Error updating temporary password for profile ${profile.id}:`, err);
-    return 'Admin@123';
+    return RESET_HINT;
   }
 }
 

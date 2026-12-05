@@ -139,11 +139,11 @@ router.post('/chat', async (req, res) => {
       })),
     ];
 
-    // 3. Call DeepSeek API
-    const apiKey = process.env.DEEPSEEK_API_KEY || 'sk-ce0ab58942ae4498b8dc376ce97976f0';
+    // 3. Call DeepSeek API (only when the server has a key; otherwise use the local fallback below)
+    const apiKey = process.env.DEEPSEEK_API_KEY || '';
     const model = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
 
-    try {
+    if (apiKey) try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 20000);
 

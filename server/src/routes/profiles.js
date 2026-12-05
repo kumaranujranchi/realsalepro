@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { isPlatformRole, requireRole, sanitizeProfile } from '../middleware/auth.js';
 
 const router = Router();
@@ -160,7 +161,8 @@ router.post('/', requireRole('super_admin', 'admin', 'director'), async (req, re
       return res.status(400).json({ error: 'A user with this email address already exists' });
     }
 
-    const rawPass = password || 'Admin@123';
+    // No shared default: without a password the account gets a random one (reset via security code).
+    const rawPass = (typeof password === 'string' && password.trim()) ? password : crypto.randomBytes(12).toString('base64url');
     const passwordHash = await bcrypt.hash(rawPass, 10);
     const resolvedRole = await detectDriverRole(role, role_id);
 

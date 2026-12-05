@@ -4,6 +4,10 @@ import bcrypt from 'bcryptjs';
 import { query } from '../db/index.js';
 import { isPlatformRole, requirePlatformAdmin, requireRole, requireTenantAccess } from '../middleware/auth.js';
 import { handleRegistrationLearning } from '../services/leadIntelligenceService.js';
+import { mergeSettingsPreservingSecrets, redactSettings } from '../utils/secrets.js';
+
+const TENANT_ADMIN_ROLES = ['super_admin', 'admin'];
+const canReadAdminSecrets = (user) => isPlatformRole(user) || TENANT_ADMIN_ROLES.includes(user?.role);
 
 const router = Router();
 
@@ -42,6 +46,7 @@ router.get('/', requirePlatformAdmin, async (req, res) => {
     );
     return res.json(result.rows.map(r => ({
       ...r,
+      settings: redactSettings(r.settings),
       _id: r.id,
       _creationTime: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
       last_login_at: r.effective_last_login_at || r.last_login_at || r.created_at,
@@ -101,7 +106,9 @@ export async function registerTenantHandler(req, res) {
     const tenant = tenantRes.rows[0];
 
     // 2. Create Super Admin Profile
-    const rawPass = password || 'Admin@123';
+    // Never fall back to a shared, publicly known default password. Without one, generate a random
+    // password; the owner signs in through the emailed security code and sets their own.
+    const rawPass = (typeof password === 'string' && password.trim()) ? password : crypto.randomBytes(12).toString('base64url');
     const passwordHash = await bcrypt.hash(rawPass, 10);
     const profileUserId = userId ? String(userId).trim() : profileEmail;
 
@@ -240,7 +247,11 @@ router.get('/:id', requireTenantAccess, async (req, res) => {
     );
     if (result.rows.length === 0) return res.json(null);
     const t = result.rows[0];
-    return res.json({ ...t, _id: t.id });
+    return res.json({
+      ...t,
+      settings: redactSettings(t.settings, { adminReadable: canReadAdminSecrets(req.user) }),
+      _id: t.id,
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -257,7 +268,13 @@ router.patch('/:id', requireTenantAccess, requireRole('super_admin', 'admin'), a
     let idx = 1;
 
     if (name !== undefined) { fields.push(`name = $${idx++}`); values.push(name); }
-    if (settings !== undefined) { fields.push(`settings = $${idx++}`); values.push(JSON.stringify(settings)); }
+    if (settings !== undefined) {
+      // Clients only ever see masked credentials; never let a masked echo overwrite the stored value.
+      const existing = await query('SELECT settings FROM tenants WHERE id = $1', [id]);
+      const merged = mergeSettingsPreservingSecrets(settings, existing.rows[0]?.settings || {});
+      fields.push(`settings = $${idx++}`);
+      values.push(JSON.stringify(merged));
+    }
     if (subscription_status !== undefined) { fields.push(`subscription_status = $${idx++}`); values.push(subscription_status); }
     if (plan_tier !== undefined) { fields.push(`plan_tier = $${idx++}`); values.push(plan_tier); }
     if (is_active !== undefined) { 

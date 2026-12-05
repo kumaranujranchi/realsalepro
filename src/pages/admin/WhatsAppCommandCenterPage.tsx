@@ -143,7 +143,7 @@ export function WhatsAppCommandCenterPage() {
     wabaId: '',
     phoneNumberId: '',
     accessToken: '',
-    webhookVerifyToken: 'realsalepro_wa_secret',
+    webhookVerifyToken: '',
     botEnabled: true,
     aiProvider: 'builtin',
     aiApiKey: '',
@@ -609,7 +609,7 @@ export function WhatsAppCommandCenterPage() {
   };
 
   const copyVerifyToken = () => {
-    navigator.clipboard.writeText(config.webhookVerifyToken || 'realsalepro_wa_secret');
+    navigator.clipboard.writeText(config.webhookVerifyToken || '');
     setCopiedVerifyToken(true);
     setTimeout(() => setCopiedVerifyToken(false), 2000);
   };
@@ -1954,7 +1954,7 @@ export function WhatsAppCommandCenterPage() {
               </div>
 
               <div className="text-xs text-emerald-800 dark:text-emerald-400">
-                Verify Token: <code className="bg-white/80 dark:bg-slate-900 px-2 py-0.5 rounded font-mono font-bold">{config.webhookVerifyToken || 'realsalepro_wa_secret'}</code>
+                Verify Token: <code className="bg-white/80 dark:bg-slate-900 px-2 py-0.5 rounded font-mono font-bold">{config.webhookVerifyToken || ''}</code>
               </div>
 
               <div className="mt-2 p-2.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 border border-emerald-300 dark:border-emerald-700/60 text-[11px] text-emerald-900 dark:text-emerald-200 leading-normal">
@@ -2095,7 +2095,7 @@ export function WhatsAppCommandCenterPage() {
                   <input
                     type="text"
                     readOnly
-                    value={config.webhookVerifyToken || 'realsalepro_wa_secret'}
+                    value={config.webhookVerifyToken || ''}
                     className="w-full p-2.5 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-mono text-xs cursor-not-allowed select-all"
                   />
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">

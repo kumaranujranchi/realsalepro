@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
 import { sendMetaCAPIEvent } from '../services/capiService.js';
+import { suppliedSecret } from '../utils/secrets.js';
 
 const router = Router();
 
@@ -11,7 +12,16 @@ const router = Router();
  */
 router.post('/test', async (req, res) => {
   try {
-    const { pixelId, accessToken, testEventCode, tenantId } = req.body;
+    const { testEventCode, tenantId } = req.body;
+
+    // The browser only holds a masked token; fall back to the credentials stored for this tenant.
+    let stored = {};
+    if (req.user?.tenant_id) {
+      const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      stored = tRes.rows[0]?.settings?.integrations?.meta_capi || {};
+    }
+    const pixelId = req.body.pixelId || stored.pixelId;
+    const accessToken = suppliedSecret(req.body.accessToken) || suppliedSecret(stored.accessToken);
 
     if (!pixelId || !accessToken) {
       return res.status(400).json({
@@ -33,7 +43,7 @@ router.post('/test', async (req, res) => {
     };
 
     const result = await sendMetaCAPIEvent({
-      pixelId: pixelId.trim(),
+      pixelId: String(pixelId).trim(),
       accessToken: accessToken.trim(),
       eventName: 'Site_Visit_Done',
       lead: sampleLead,

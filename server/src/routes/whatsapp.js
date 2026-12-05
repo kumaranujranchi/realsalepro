@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import { requireAuth, isPlatformRole } from '../middleware/auth.js';
 import { query } from '../db/index.js';
+import { maskSecret } from '../utils/secrets.js';
 import {
   getWhatsAppConfig,
   updateWhatsAppConfig,
@@ -41,6 +43,98 @@ async function isTenantPro(tenantId) {
   }
 }
 
+function safeEqual(a, b) {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+/**
+ * Checks X-Hub-Signature-256 against every app secret that could have signed this event: the
+ * platform Meta app (env) and, for a tenant's own Meta app, the secret stored for the phone number
+ * the event is addressed to.
+ */
+async function verifyMetaSignature(req) {
+  const header = req.get('x-hub-signature-256');
+  if (!header || !header.startsWith('sha256=') || !req.rawBody) return false;
+  const received = header.slice('sha256='.length);
+
+  const secrets = [process.env.FACEBOOK_APP_SECRET, process.env.META_APP_SECRET].filter(Boolean);
+
+  const phoneNumberIds = new Set();
+  for (const entry of req.body?.entry || []) {
+    for (const change of entry?.changes || []) {
+      const id = change?.value?.metadata?.phone_number_id;
+      if (id) phoneNumberIds.add(String(id));
+    }
+  }
+  if (phoneNumberIds.size > 0) {
+    const tRes = await query(
+      `SELECT settings->'integrations'->'whatsapp'->>'appSecret' AS wa_secret,
+              settings->'integrations'->'meta'->>'appSecret' AS meta_secret
+         FROM tenants
+        WHERE settings->'integrations'->'whatsapp'->>'phoneNumberId' = ANY($1::text[])`,
+      [[...phoneNumberIds]]
+    );
+    for (const row of tRes.rows) {
+      if (row.wa_secret) secrets.push(row.wa_secret);
+      if (row.meta_secret) secrets.push(row.meta_secret);
+    }
+  }
+
+  return secrets.some((secret) => {
+    const expected = crypto.createHmac('sha256', secret).update(req.rawBody).digest('hex');
+    return safeEqual(received, expected);
+  });
+}
+
+// Roles allowed to change a tenant's WhatsApp credentials, templates and broadcasts.
+const WA_ADMIN_ROLES = ['super_admin', 'admin', 'director'];
+const isWhatsAppAdmin = (user) => isPlatformRole(user) || WA_ADMIN_ROLES.includes(String(user?.role || '').toLowerCase());
+
+/**
+ * Which WhatsApp account a request acts on. `null` means the platform's own account.
+ * Platform admins may pick any tenant (or the platform) with tenant_id / scope.
+ * Everyone else is pinned to their own tenant: a client-supplied tenant_id is never trusted, and a
+ * user without a tenant can never reach the platform account.
+ * Returns { tenantId } or { error } (403).
+ */
+function resolveWhatsAppScope(req, source = req.query) {
+  const requested = source?.tenant_id;
+  const scope = source?.scope;
+  if (isPlatformRole(req.user)) {
+    if (scope === 'platform' || requested === 'platform' || !requested) return { tenantId: null };
+    return { tenantId: String(requested) };
+  }
+  if (!req.user?.tenant_id) return { error: 'Your account is not linked to a workspace' };
+  if (requested && requested !== 'platform' && String(requested) !== String(req.user.tenant_id)) {
+    return { error: 'You cannot access another organisation’s WhatsApp settings' };
+  }
+  return { tenantId: req.user.tenant_id };
+}
+
+/** Never send credentials to the browser: masks tokens/keys, keeps "is it configured" flags. */
+function toClientConfig(config, { revealVerifyToken }) {
+  const activeApiKey = config.aiApiKey || config.deepseekApiKey || '';
+  const {
+    accessToken, aiApiKey, deepseekApiKey, webhookVerifyToken, ...rest
+  } = config;
+  return {
+    ...rest,
+    accessToken: maskSecret(accessToken || ''),
+    accessTokenMasked: maskSecret(accessToken || ''),
+    hasAccessToken: Boolean(accessToken),
+    aiApiKey: maskSecret(activeApiKey),
+    deepseekApiKey: maskSecret(activeApiKey),
+    aiApiKeyMasked: maskSecret(activeApiKey),
+    hasAiApiKey: Boolean(activeApiKey),
+    deepseekApiKeyMasked: maskSecret(activeApiKey),
+    hasDeepseekKey: Boolean(activeApiKey),
+    // The verify token must be copied into Meta's console, so admins see it; others don't.
+    webhookVerifyToken: revealVerifyToken ? (webhookVerifyToken || '') : maskSecret(webhookVerifyToken || ''),
+  };
+}
+
 /**
  * =========================================================================
  * 1. META WEBHOOK ENDPOINTS (Public for Meta verification & events)
@@ -58,14 +152,15 @@ router.get('/webhook', async (req, res) => {
     const challenge = req.query['hub.challenge'];
 
     const config = await getWhatsAppConfig();
-    const expectedToken = config.webhookVerifyToken || 'realsalepro_wa_secret';
+    const expectedToken = config.webhookVerifyToken || '';
 
-    if (mode === 'subscribe' && token === expectedToken) {
+    if (mode === 'subscribe' && expectedToken && typeof token === 'string' && safeEqual(token, expectedToken)) {
       console.log('✔ [Meta Webhook] Verification challenge passed successfully');
       return res.status(200).send(challenge);
     }
 
-    console.warn(`❌ [Meta Webhook] Verification failed. Received token: ${token}, expected: ${expectedToken}`);
+    // Never log the tokens themselves.
+    console.warn(`❌ [Meta Webhook] Verification failed (mode=${mode}, verify token ${expectedToken ? 'mismatch' : 'not configured'})`);
     return res.status(403).send('Forbidden');
   } catch (err) {
     console.error('[Meta Webhook] Verification error:', err.message);
@@ -78,11 +173,31 @@ router.get('/webhook', async (req, res) => {
  * Meta Inbound Event Handler (Messages, quick-replies, and delivery receipts)
  */
 router.post('/webhook', async (req, res) => {
+  // Meta signs every delivery with X-Hub-Signature-256 (HMAC-SHA256 of the raw body, keyed with the
+  // app secret). WHATSAPP_WEBHOOK_SIGNATURE_MODE=enforce rejects unsigned/forged events; the default
+  // "log" mode only warns, so we can confirm real traffic verifies before switching enforcement on.
+  const signatureMode = (process.env.WHATSAPP_WEBHOOK_SIGNATURE_MODE || 'log').toLowerCase();
+  let verified = false;
+  try {
+    verified = await verifyMetaSignature(req);
+  } catch (err) {
+    console.error('[Meta Webhook] Signature check error:', err.message);
+  }
+  if (!verified) {
+    if (signatureMode === 'enforce') {
+      console.warn('❌ [Meta Webhook] Rejected event with missing or invalid X-Hub-Signature-256');
+      return res.status(401).send('Invalid signature');
+    }
+    console.warn('⚠️ [Meta Webhook] Event signature missing or invalid (log-only mode; processing anyway)');
+  }
+
   // Always return 200 OK immediately to Meta to acknowledge receipt within 3s
   res.status(200).send('EVENT_RECEIVED');
 
   try {
-    console.log('📥 [Meta Webhook Inbound] Received event:', JSON.stringify(req.body));
+    // Log the shape, not the content: payloads carry customer names, phone numbers and messages.
+    const entryCount = Array.isArray(req.body?.entry) ? req.body.entry.length : 0;
+    console.log(`📥 [Meta Webhook Inbound] object=${req.body?.object || 'unknown'} entries=${entryCount} signed=${verified}`);
     await processIncomingWebhook(req.body);
   } catch (err) {
     console.error('❌ [Meta Webhook] Error processing event:', err.message);
@@ -152,40 +267,14 @@ router.post('/otp/verify', async (req, res) => {
 
 router.get('/config', requireAuth, async (req, res) => {
   try {
-    const isPlatform = isPlatformRole(req.user);
-    const isPlatformScope = req.query.scope === 'platform' || req.query.tenant_id === 'platform';
-    let tenantId;
-    if (isPlatformScope && isPlatform) {
-      tenantId = null;
-    } else if (req.query.tenant_id !== undefined && req.query.tenant_id !== 'platform') {
-      tenantId = req.query.tenant_id || null;
-    } else if (isPlatform) {
-      tenantId = null;
-    } else {
-      tenantId = req.user?.tenant_id || null;
-    }
+    const { tenantId, error } = resolveWhatsAppScope(req, req.query);
+    if (error) return res.status(403).json({ error });
     const config = await getWhatsAppConfig(tenantId);
-
-    // Mask tokens for display
-    const maskedToken = config.accessToken
-      ? `${config.accessToken.slice(0, 10)}••••••••••••••••••••${config.accessToken.slice(-6)}`
-      : '';
-
-    const activeApiKey = config.aiApiKey || config.deepseekApiKey || '';
-    const maskedApiKey = activeApiKey
-      ? `${activeApiKey.slice(0, 6)}••••••••••••••••••••${activeApiKey.slice(-4)}`
-      : '';
 
     return res.json({
       success: true,
       config: {
-        ...config,
-        accessTokenMasked: maskedToken,
-        hasAccessToken: Boolean(config.accessToken),
-        aiApiKeyMasked: maskedApiKey,
-        hasAiApiKey: Boolean(activeApiKey),
-        deepseekApiKeyMasked: maskedApiKey,
-        hasDeepseekKey: Boolean(activeApiKey),
+        ...toClientConfig(config, { revealVerifyToken: isWhatsAppAdmin(req.user) }),
         webhookUrl: `${process.env.APP_URL || 'https://realsalepro.com'}/api/whatsapp/webhook`,
         tenantId,
       },
@@ -198,17 +287,11 @@ router.get('/config', requireAuth, async (req, res) => {
 router.post('/config', requireAuth, async (req, res) => {
   try {
     const isPlatform = isPlatformRole(req.user);
-    const isPlatformScope = req.body.scope === 'platform' || req.body.tenant_id === 'platform';
-    let tenantId;
-    if (isPlatformScope && isPlatform) {
-      tenantId = null;
-    } else if (req.body.tenant_id !== undefined && req.body.tenant_id !== 'platform') {
-      tenantId = req.body.tenant_id || null;
-    } else if (isPlatform) {
-      tenantId = null;
-    } else {
-      tenantId = req.user?.tenant_id || null;
+    if (!isWhatsAppAdmin(req.user)) {
+      return res.status(403).json({ error: 'Only workspace administrators can change WhatsApp settings' });
     }
+    const { tenantId, error } = resolveWhatsAppScope(req, req.body);
+    if (error) return res.status(403).json({ error });
     if (!tenantId && !isPlatform) {
       return res.status(403).json({ error: 'Unauthorized to modify platform configuration' });
     }
@@ -219,8 +302,13 @@ router.post('/config', requireAuth, async (req, res) => {
         code: 'PRO_REQUIRED'
       });
     }
-    const updated = await updateWhatsAppConfig(req.body, tenantId);
-    return res.json({ success: true, message: 'WhatsApp configuration saved', config: updated });
+    await updateWhatsAppConfig(req.body, tenantId);
+    const saved = await getWhatsAppConfig(tenantId);
+    return res.json({
+      success: true,
+      message: 'WhatsApp configuration saved',
+      config: { ...toClientConfig(saved, { revealVerifyToken: true }), tenantId },
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -229,17 +317,11 @@ router.post('/config', requireAuth, async (req, res) => {
 router.post('/test-connection', requireAuth, async (req, res) => {
   try {
     const isPlatform = isPlatformRole(req.user);
-    const isPlatformScope = req.body.scope === 'platform' || req.body.tenant_id === 'platform';
-    let tenantId;
-    if (isPlatformScope && isPlatform) {
-      tenantId = null;
-    } else if (req.body.tenant_id !== undefined && req.body.tenant_id !== 'platform') {
-      tenantId = req.body.tenant_id || null;
-    } else if (isPlatform) {
-      tenantId = null;
-    } else {
-      tenantId = req.user?.tenant_id || null;
+    if (!isWhatsAppAdmin(req.user)) {
+      return res.status(403).json({ success: false, error: 'Only workspace administrators can test WhatsApp credentials' });
     }
+    const { tenantId, error } = resolveWhatsAppScope(req, req.body);
+    if (error) return res.status(403).json({ success: false, error });
     if (tenantId && !isPlatform && !(await isTenantPro(tenantId))) {
       return res.status(403).json({
         success: false,
@@ -261,7 +343,8 @@ router.post('/test-connection', requireAuth, async (req, res) => {
 router.post('/test-confirmation', requireAuth, async (req, res) => {
   try {
     const isPlatform = isPlatformRole(req.user);
-    const tenantId = req.user?.tenant_id || (isPlatform ? (req.body.tenant_id || null) : null);
+    const { tenantId, error } = resolveWhatsAppScope(req, req.body);
+    if (error) return res.status(403).json({ success: false, error });
     if (tenantId && !isPlatform && !(await isTenantPro(tenantId))) {
       return res.status(403).json({
         success: false,
@@ -299,7 +382,9 @@ router.get('/conversations', requireAuth, async (req, res) => {
     const isTenantAdmin = isPlatform || ['super_admin', 'admin', 'director'].includes(userRole);
 
     let effectiveTenantId;
-    if (isPlatform || userRole === 'super_admin' || userRole === 'platform_admin') {
+    // Cross-tenant views (all / platform / another tenant) are for platform roles only. A tenant's
+    // own super_admin is pinned to their tenant like everyone else.
+    if (isPlatform) {
       if (scope === 'all' || tenant_id === 'all') {
         effectiveTenantId = 'all';
       } else if (scope === 'platform' || tenant_id === 'platform') {
@@ -574,10 +659,8 @@ router.post('/conversations/:id/label', requireAuth, async (req, res) => {
 // GET /api/whatsapp/learning-patterns - List active learned patterns
 router.get('/learning-patterns', requireAuth, async (req, res) => {
   try {
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = (isPlatform && (req.query.scope === 'platform' || !req.query.tenant_id))
-      ? null
-      : (req.query.tenant_id || req.user?.tenant_id || null);
+    const { tenantId, error } = resolveWhatsAppScope(req, req.query);
+    if (error) return res.status(403).json({ error });
     const data = await listLearningPatterns(tenantId);
     return res.json(data);
   } catch (err) {
@@ -593,10 +676,8 @@ router.get('/learning-patterns', requireAuth, async (req, res) => {
 
 router.get('/templates', requireAuth, async (req, res) => {
   try {
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = (isPlatform && (req.query.scope === 'platform' || !req.query.tenant_id))
-      ? null
-      : (req.query.tenant_id || req.user?.tenant_id || null);
+    const { tenantId, error } = resolveWhatsAppScope(req, req.query);
+    if (error) return res.status(403).json({ error });
     const data = await listMetaTemplates(tenantId);
     return res.json(data);
   } catch (err) {
@@ -611,10 +692,11 @@ router.post('/templates', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Template name and components are required' });
     }
 
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = (isPlatform && (req.body.scope === 'platform' || !req.body.tenant_id))
-      ? null
-      : (req.body.tenant_id || req.user?.tenant_id || null);
+    if (!isWhatsAppAdmin(req.user)) {
+      return res.status(403).json({ error: 'Only workspace administrators can manage WhatsApp templates' });
+    }
+    const { tenantId, error } = resolveWhatsAppScope(req, req.body);
+    if (error) return res.status(403).json({ error });
 
     const result = await createMetaTemplate({
       name,
@@ -631,10 +713,11 @@ router.post('/templates', requireAuth, async (req, res) => {
 
 router.delete('/templates/:name', requireAuth, async (req, res) => {
   try {
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = (isPlatform && (!req.body?.tenant_id && !req.query?.tenant_id))
-      ? null
-      : (req.body?.tenant_id || req.query?.tenant_id || req.user?.tenant_id || null);
+    if (!isWhatsAppAdmin(req.user)) {
+      return res.status(403).json({ error: 'Only workspace administrators can manage WhatsApp templates' });
+    }
+    const { tenantId, error } = resolveWhatsAppScope(req, { ...(req.query || {}), ...(req.body || {}) });
+    if (error) return res.status(403).json({ error });
     const result = await deleteMetaTemplate(req.params.name, tenantId);
     return res.json(result);
   } catch (err) {
@@ -668,10 +751,11 @@ router.post('/broadcasts', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Title and template name or message required' });
     }
 
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = (isPlatform && (req.body.scope === 'platform' || !req.body.tenant_id))
-      ? null
-      : (req.body.tenant_id || req.user?.tenant_id || null);
+    if (!isWhatsAppAdmin(req.user)) {
+      return res.status(403).json({ error: 'Only workspace administrators can send WhatsApp broadcasts' });
+    }
+    const { tenantId, error } = resolveWhatsAppScope(req, req.body);
+    if (error) return res.status(403).json({ error });
 
     const campaign = await createBroadcastCampaign({
       title,

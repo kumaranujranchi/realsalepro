@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,7 +18,7 @@ const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL })
   : new Pool({
       user: process.env.PGUSER || 'salesprouser',
-      password: process.env.PGPASSWORD || 'SalesProPass@2026',
+      password: process.env.PGPASSWORD,
       host: process.env.PGHOST || 'localhost',
       port: parseInt(process.env.PGPORT || '5432', 10),
       database: process.env.PGDATABASE || 'salespro',
@@ -147,7 +148,7 @@ async function runImport() {
     const profiles = readJsonl(path.join(dataDir, 'profiles/documents.jsonl'));
     console.log(`Importing ${profiles.length} profiles...`);
     for (const p of profiles) {
-      const password = p.password || 'Admin@123';
+      const password = p.password || crypto.randomBytes(12).toString('base64url'); // never a shared default
       const passwordHash = await bcrypt.hash(password, 10);
       await client.query(
         `INSERT INTO profiles (id, user_id, email, password, password_hash, full_name, employee_id, phone, role, department_id, reporting_manager_id, tenant_id, role_id, image_url, dob, marriage_anniversary, joining_date, is_active, force_password_change, created_at)

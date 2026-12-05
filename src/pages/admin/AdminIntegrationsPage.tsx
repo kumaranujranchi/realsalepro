@@ -13,7 +13,6 @@ import { Settings, Save, Facebook, Info, LogOut, Eye, EyeOff, Plug, X, ChevronRi
 import { UpgradeToProModal } from '../../components/ui/UpgradeToProModal';
 
 const DEFAULT_FACEBOOK_APP_ID = '1574456310724339';
-const DEFAULT_FACEBOOK_APP_SECRET = '73b2d2fb9c45ed22d763aac80c24a46d';
 
 export function AdminIntegrationsPage() {
   const { tenant, refreshTenant, profile } = useAuth();
@@ -102,7 +101,7 @@ export function AdminIntegrationsPage() {
   const [metaSettings, setMetaSettings] = useState({
     enabled: false,
     appId: DEFAULT_FACEBOOK_APP_ID,
-    appSecret: DEFAULT_FACEBOOK_APP_SECRET,
+    appSecret: '', // the platform app's secret lives only on the server
     accessToken: '',
     pageId: '',
     pageName: '',
@@ -233,7 +232,7 @@ export function AdminIntegrationsPage() {
     if (tenant?.settings?.integrations?.meta) {
       const meta = tenant.settings.integrations.meta as any;
       const mAppId = meta.appId || DEFAULT_FACEBOOK_APP_ID;
-      const mAppSecret = meta.appSecret || (mAppId === DEFAULT_FACEBOOK_APP_ID ? DEFAULT_FACEBOOK_APP_SECRET : '');
+      const mAppSecret = meta.appSecret || '';
 
       let loadedPages: Array<{
         id: string;
@@ -414,7 +413,7 @@ export function AdminIntegrationsPage() {
         try {
           const redirectUri = `${window.location.origin}/settings/integrations`;
           const resolvedAppId = metaSettings.appId?.trim() || tenant?.settings?.integrations?.meta?.appId || DEFAULT_FACEBOOK_APP_ID;
-          const resolvedAppSecret = metaSettings.appSecret?.trim() || tenant?.settings?.integrations?.meta?.appSecret || (resolvedAppId === DEFAULT_FACEBOOK_APP_ID ? DEFAULT_FACEBOOK_APP_SECRET : '');
+          const resolvedAppSecret = metaSettings.appSecret?.trim() || tenant?.settings?.integrations?.meta?.appSecret || '';
           const pages = await exchangeCodeAndGetPagesAction({
             code,
             redirectUri,
@@ -506,7 +505,7 @@ export function AdminIntegrationsPage() {
             pageName: updatedPages[0]?.name || pageName,
             assignmentRule: metaSettings.assignmentRule || 'manual',
             appId: metaSettings.appId?.trim() || tenant.settings?.integrations?.meta?.appId || DEFAULT_FACEBOOK_APP_ID,
-            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret || DEFAULT_FACEBOOK_APP_SECRET
+            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret
           }
         }
       };
@@ -660,7 +659,7 @@ export function AdminIntegrationsPage() {
             pageName: updatedPages[0]?.name || page.name,
             assignmentRule: metaSettings.assignmentRule || 'manual',
             appId: metaSettings.appId?.trim() || tenant.settings?.integrations?.meta?.appId || DEFAULT_FACEBOOK_APP_ID,
-            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret || DEFAULT_FACEBOOK_APP_SECRET,
+            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret,
             lastAssignedExecutiveId: tenant.settings?.integrations?.meta?.lastAssignedExecutiveId
           }
         }
@@ -739,7 +738,7 @@ export function AdminIntegrationsPage() {
             pageName: updatedPages[0]?.name || '',
             assignmentRule: metaSettings.assignmentRule || 'manual',
             appId: metaSettings.appId?.trim() || tenant.settings?.integrations?.meta?.appId || DEFAULT_FACEBOOK_APP_ID,
-            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret || DEFAULT_FACEBOOK_APP_SECRET
+            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret
           }
         }
       };
@@ -887,7 +886,7 @@ export function AdminIntegrationsPage() {
             pageName: metaSettings.pages[0]?.name || '',
             accessToken: metaSettings.pages[0]?.accessToken || '',
             appId: metaSettings.appId?.trim() || tenant.settings?.integrations?.meta?.appId || DEFAULT_FACEBOOK_APP_ID,
-            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret || DEFAULT_FACEBOOK_APP_SECRET
+            appSecret: metaSettings.appSecret?.trim() || tenant.settings?.integrations?.meta?.appSecret
           }
         }
       };

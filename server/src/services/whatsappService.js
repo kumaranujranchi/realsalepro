@@ -101,12 +101,31 @@ export async function sendMetaCloudMessage({
   };
 }
 
+// BSP hosts the server may call with a tenant's API key. Without this, a tenant-supplied endpoint
+// could point the server at internal addresses (SSRF) and hand them the key.
+const allowedBspHostSuffixes = () => (process.env.WHATSAPP_BSP_ALLOWED_HOSTS || 'wati.io,gupshup.io,interakt.ai,aisensy.com')
+  .split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+
+export function isAllowedBspEndpoint(endpoint) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    return allowedBspHostSuffixes().some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Send WhatsApp Message via WATI BSP
  */
 export async function sendWatiMessage({ endpoint, apiKey, toPhone, templateName, parameters }) {
   if (!endpoint || !apiKey || !toPhone) {
     throw new Error('Missing endpoint, apiKey, or toPhone for WATI');
+  }
+  if (!isAllowedBspEndpoint(endpoint)) {
+    throw new Error('WhatsApp provider endpoint is not allowed. Use your provider\'s https API URL.');
   }
   const normalizedTo = normalizeWhatsAppPhone(toPhone);
   const cleanEndpoint = endpoint.replace(/\/$/, '');

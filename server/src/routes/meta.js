@@ -1,12 +1,16 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
-import { requireAuth } from '../middleware/auth.js';
-import { sendMetaCloudMessage, sendWatiMessage } from '../services/whatsappService.js';
+import { requireAuth, isPlatformRole } from '../middleware/auth.js';
+import { suppliedSecret } from '../utils/secrets.js';
+import { isAllowedBspEndpoint, sendMetaCloudMessage, sendWatiMessage } from '../services/whatsappService.js';
 
 const router = Router();
 
-const DEFAULT_FACEBOOK_APP_ID = '1574456310724339';
-const DEFAULT_FACEBOOK_APP_SECRET = '73b2d2fb9c45ed22d763aac80c24a46d';
+// The platform's own Meta app. Its ID is public; its secret lives only in server env (FACEBOOK_APP_SECRET).
+const platformFacebookAppId = () => process.env.FACEBOOK_APP_ID || process.env.VITE_FACEBOOK_APP_ID || '1574456310724339';
+
+const WA_ADMIN_ROLES = ['super_admin', 'admin', 'director'];
+const isIntegrationAdmin = (user) => isPlatformRole(user) || WA_ADMIN_ROLES.includes(String(user?.role || '').toLowerCase());
 
 /**
  * Exchange Facebook OAuth code for access token and fetch pages
@@ -19,29 +23,29 @@ router.post('/exchange-code', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'OAuth code is required' });
     }
 
-    let appId = clientAppId || process.env.VITE_FACEBOOK_APP_ID || process.env.FACEBOOK_APP_ID;
-    let appSecret = clientAppSecret || process.env.FACEBOOK_APP_SECRET;
-
-    if (!appId || !appSecret) {
-      if (req.user?.tenant_id) {
-        const tenantRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
-        const metaCfg = tenantRes.rows[0]?.settings?.integrations?.meta;
-        if (metaCfg?.appId && !appId) appId = metaCfg.appId;
-        if (metaCfg?.appSecret && !appSecret) appSecret = metaCfg.appSecret;
-      }
+    // Resolve the app secret on the server. The platform app's secret comes only from env; a tenant
+    // using its own Meta app may use the secret stored in its settings, or (before saving) send it once.
+    let tenantMeta = null;
+    if (req.user?.tenant_id) {
+      const tenantRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      tenantMeta = tenantRes.rows[0]?.settings?.integrations?.meta || null;
     }
 
-    // Fallback to built-in default Meta credentials if default app ID is in use or no credentials provided
-    if (!appId || appId === DEFAULT_FACEBOOK_APP_ID) {
-      appId = DEFAULT_FACEBOOK_APP_ID;
-      if (!appSecret) {
-        appSecret = DEFAULT_FACEBOOK_APP_SECRET;
-      }
+    const platformAppId = platformFacebookAppId();
+    const appId = String(clientAppId || tenantMeta?.appId || platformAppId).trim();
+    let appSecret = null;
+    if (appId === platformAppId) {
+      appSecret = process.env.FACEBOOK_APP_SECRET || null;
+    } else {
+      appSecret = suppliedSecret(clientAppSecret)
+        || (String(tenantMeta?.appId || '') === appId ? suppliedSecret(tenantMeta?.appSecret) : null);
     }
 
-    if (!appId || !appSecret) {
+    if (!appSecret) {
       return res.status(400).json({
-        error: 'Facebook App ID and App Secret must be set in server environment variables or Meta settings.'
+        error: appId === platformAppId
+          ? 'Facebook login is not configured on the server (FACEBOOK_APP_SECRET is missing). Please contact support.'
+          : 'Enter and save your Meta App Secret in the Meta settings before connecting.',
       });
     }
 
@@ -169,12 +173,12 @@ router.post('/subscribe-page', requireAuth, async (req, res) => {
  */
 router.post('/whatsapp-test', requireAuth, async (req, res) => {
   try {
+    if (!isIntegrationAdmin(req.user)) {
+      return res.status(403).json({ error: 'Only workspace administrators can send WhatsApp test messages' });
+    }
     const {
       provider = 'meta_cloud',
-      phoneNumberId,
-      accessToken,
       bspEndpoint,
-      bspApiKey,
       toPhone,
       templateName,
       languageCode = 'en',
@@ -185,6 +189,16 @@ router.post('/whatsapp-test', requireAuth, async (req, res) => {
     if (!toPhone) {
       return res.status(400).json({ error: 'Recipient toPhone is required to send test message' });
     }
+
+    // The browser only holds masked credentials; fall back to the ones stored for this tenant.
+    let storedWa = {};
+    if (req.user?.tenant_id) {
+      const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      storedWa = tRes.rows[0]?.settings?.integrations?.whatsapp || {};
+    }
+    const phoneNumberId = req.body.phoneNumberId || storedWa.phoneNumberId;
+    const accessToken = suppliedSecret(req.body.accessToken) || suppliedSecret(storedWa.accessToken);
+    const bspApiKey = suppliedSecret(req.body.bspApiKey) || suppliedSecret(storedWa.bspApiKey);
 
     if (provider === 'meta_cloud') {
       if (!phoneNumberId || !accessToken) {
@@ -205,6 +219,9 @@ router.post('/whatsapp-test', requireAuth, async (req, res) => {
     } else if (provider === 'wati') {
       if (!bspEndpoint || !bspApiKey) {
         return res.status(400).json({ error: 'Endpoint and API Key are required for WATI' });
+      }
+      if (!isAllowedBspEndpoint(bspEndpoint)) {
+        return res.status(400).json({ error: 'This WhatsApp provider endpoint is not allowed. Use your provider https API URL (for example https://live-server-12345.wati.io).' });
       }
 
       const result = await sendWatiMessage({

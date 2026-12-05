@@ -594,7 +594,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_platform_config (
     waba_id VARCHAR(255),
     phone_number_id VARCHAR(255),
     access_token TEXT,
-    webhook_verify_token VARCHAR(255) DEFAULT 'realsalepro_wa_secret',
+    webhook_verify_token VARCHAR(255),
     bot_enabled BOOLEAN DEFAULT true,
     welcome_message TEXT,
     agent_notify_email VARCHAR(255) DEFAULT 'support@realsalepro.com',

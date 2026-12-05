@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { redactSettings } from '../utils/secrets.js';
 
 const TOKEN_TTL = process.env.JWT_TTL || '7d';
 const ISSUER = 'realsalepro';
@@ -11,14 +12,18 @@ export function normalizeRole(role) {
 }
 
 /**
- * Strips sensitive authentication fields (password, password_hash) from user objects
- * before returning them to clients or storing in session payloads.
+ * Strips credentials from user objects before returning them to clients or storing in session
+ * payloads: passwords in any form, and the tenant's integration secrets joined in as tenant_settings.
  */
 export function sanitizeProfile(user) {
   if (!user) return null;
   const copy = { ...user };
   delete copy.password;
   delete copy.password_hash;
+  delete copy.temp_login_password;
+  if (copy.tenant_settings !== undefined) {
+    copy.tenant_settings = redactSettings(copy.tenant_settings);
+  }
 
   let roleDetails = null;
   const roleId = copy.role_id_val || copy.role_id;
@@ -51,12 +56,23 @@ export function sanitizeProfile(user) {
   };
 }
 
+/**
+ * Call once at start-up, after .env is loaded. In production a missing JWT_SECRET stops the
+ * server instead of silently signing tokens with a secret that is public in this repo.
+ */
+export function assertJwtSecret() {
+  if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET must be set in production. Refusing to start with the development fallback secret.');
+  }
+}
+
 function jwtSecret() {
   const secret = process.env.JWT_SECRET;
   if (secret) return secret;
 
   if (process.env.NODE_ENV === 'production') {
-    console.error('FATAL SECURITY WARNING: JWT_SECRET is not set in production environment.');
+    // Never sign or verify production tokens with the known fallback.
+    throw new Error('JWT_SECRET is not set in production');
   }
 
   if (!warnedMissingSecret) {

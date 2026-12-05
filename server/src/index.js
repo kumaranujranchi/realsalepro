@@ -20,8 +20,9 @@ import whatsappRoutes from './routes/whatsapp.js';
 import devRoutes, { isDevRoleSwitchEnabled } from './routes/dev.js';
 import aiRoutes from './routes/ai.js';
 import consentRoutes from './routes/consent.js';
-import { enforceTenantScope, requireAuth } from './middleware/auth.js';
+import { assertJwtSecret, enforceTenantScope, requireAuth } from './middleware/auth.js';
 import { pool } from './db/index.js';
+import { validateEnv } from './config/env.js';
 
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -32,6 +33,10 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 dotenv.config({ path: path.resolve(process.cwd(), 'server/.env') });
+
+// Fail fast: without JWT_SECRET, production tokens would be signed with a secret that is public in this repo.
+assertJwtSecret();
+validateEnv();
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -46,7 +51,13 @@ app.use(cors({
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  // Keep the exact bytes for webhook routes so their HMAC signatures can be verified.
+  verify: (req, res, buf) => {
+    if (req.originalUrl && req.originalUrl.includes('/webhook')) req.rawBody = buf;
+  },
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Health Check endpoint (Crucial for AWS ALB / App Runner / ECS health monitoring)

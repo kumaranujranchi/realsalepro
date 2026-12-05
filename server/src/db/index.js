@@ -33,7 +33,7 @@ export const pool = new Pool(
         host: process.env.PGHOST || 'localhost',
         port: parseInt(process.env.PGPORT || '5432', 10),
         user: process.env.PGUSER || 'salesprouser',
-        password: process.env.PGPASSWORD || 'SalesProPass@2026',
+        password: process.env.PGPASSWORD,
         database: process.env.PGDATABASE || 'salespro',
         max: 20,
         idleTimeoutMillis: 30000,

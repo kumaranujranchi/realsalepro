@@ -178,11 +178,26 @@ async function handleInboundLead(req, res) {
     if (token) {
       tenantResult = await query(
         `SELECT id, name, settings FROM tenants
-          WHERE (settings->'integrations'->>'webhookSecret' = $1 OR id = $1)
+          WHERE settings->'integrations'->>'webhookSecret' = $1
             AND COALESCE(is_active, true) = true
           LIMIT 1`,
         [token]
       );
+
+      // DEPRECATED: a tenant id is not a secret (it appears in URLs and API responses), so accepting it
+      // here lets anyone inject leads into a workspace. Kept only so existing portal setups keep working
+      // while tenants move to their webhook token; turn off with LEAD_WEBHOOK_ALLOW_TENANT_ID=false.
+      if (tenantResult.rows.length === 0 && process.env.LEAD_WEBHOOK_ALLOW_TENANT_ID !== 'false') {
+        tenantResult = await query(
+          `SELECT id, name, settings FROM tenants
+            WHERE id = $1 AND COALESCE(is_active, true) = true
+            LIMIT 1`,
+          [token]
+        );
+        if (tenantResult.rows.length > 0) {
+          console.warn(`[Lead Webhook] DEPRECATED tenant-id token used by tenant ${tenantResult.rows[0].id} (portal=${portalParam}). Ask them to switch to their webhook token URL.`);
+        }
+      }
     } else if (portalParam === 'meta' || portalParam === 'facebook') {
       const metaPageId = req.body?.entry?.[0]?.changes?.[0]?.value?.page_id || req.body?.entry?.[0]?.id;
       if (metaPageId) {

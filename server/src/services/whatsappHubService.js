@@ -6,6 +6,7 @@ import {
   getLearnedGuidanceForPrompt,
 } from './leadIntelligenceService.js';
 import { recordLeadConsent, processDataErasureRequest } from './consentService.js';
+import { isMaskedSecret, suppliedSecret } from '../utils/secrets.js';
 
 let schemaInitialized = false;
 
@@ -85,7 +86,7 @@ export async function initWhatsAppSchema() {
         waba_id VARCHAR(255),
         phone_number_id VARCHAR(255),
         access_token TEXT,
-        webhook_verify_token VARCHAR(255) DEFAULT 'realsalepro_wa_secret',
+        webhook_verify_token VARCHAR(255),
         bot_enabled BOOLEAN DEFAULT true,
         welcome_message TEXT,
         agent_notify_email VARCHAR(255) DEFAULT 'support@realsalepro.com',
@@ -190,21 +191,11 @@ export async function initWhatsAppSchema() {
       ALTER TABLE whatsapp_platform_config ADD COLUMN IF NOT EXISTS ai_model VARCHAR(100) DEFAULT 'deepseek-chat';
       ALTER TABLE whatsapp_platform_config ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN DEFAULT true;
 
-      INSERT INTO whatsapp_platform_config (id, waba_id, phone_number_id, access_token, webhook_verify_token, bot_enabled, ai_enabled, ai_model)
-      VALUES (
-        'default',
-        '1137788795833452',
-        '1435084146353236',
-        'EAAWX9a0ddvMBSwgCdjxoVIJwhANXRn15YKD2VMiVJwHnIpZBLZCo1lpa94HP3c4mZAI3Rd9km9cbk2swXVednikQ7fnkGGKZAJNA977isSZBEEkGbxXF3KMUtcUrovnmhGNKaU1zRaDt81akr9Y1GwHRPEbXdK8GOcEZCwXWI3YkysrnPhHbWrBGz9IT8cS62c5AZDZD',
-        'realsalepro_wa_secret',
-        true,
-        true,
-        'deepseek-chat'
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        waba_id = COALESCE(whatsapp_platform_config.waba_id, EXCLUDED.waba_id),
-        phone_number_id = COALESCE(whatsapp_platform_config.phone_number_id, EXCLUDED.phone_number_id),
-        access_token = COALESCE(whatsapp_platform_config.access_token, EXCLUDED.access_token);
+      -- Ensure the platform row exists. Credentials are never seeded from code: they are set by the
+      -- platform admin (WhatsApp settings) or come from server environment variables.
+      INSERT INTO whatsapp_platform_config (id, bot_enabled, ai_enabled, ai_model)
+      VALUES ('default', true, true, 'deepseek-chat')
+      ON CONFLICT (id) DO NOTHING;
     `);
 
     // Initialize Lead Intelligence & Continuous Learning Schema
@@ -230,10 +221,10 @@ export async function getWhatsAppConfig(tenantId = null) {
   }
 
   const platformConfig = {
-    wabaId: row.waba_id || process.env.META_WABA_ID || process.env.WHATSAPP_WABA_ID || '1137788795833452',
-    phoneNumberId: row.phone_number_id || process.env.META_PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || '1435084146353236',
-    accessToken: row.access_token || process.env.META_WA_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN || 'EAAWX9a0ddvMBSwgCdjxoVIJwhANXRn15YKD2VMiVJwHnIpZBLZCo1lpa94HP3c4mZAI3Rd9km9cbk2swXVednikQ7fnkGGKZAJNA977isSZBEEkGbxXF3KMUtcUrovnmhGNKaU1zRaDt81akr9Y1GwHRPEbXdK8GOcEZCwXWI3YkysrnPhHbWrBGz9IT8cS62c5AZDZD',
-    webhookVerifyToken: row.webhook_verify_token || process.env.META_WA_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || 'realsalepro_wa_secret',
+    wabaId: row.waba_id || process.env.META_WABA_ID || process.env.WHATSAPP_WABA_ID || '',
+    phoneNumberId: row.phone_number_id || process.env.META_PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    accessToken: row.access_token || process.env.META_WA_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN || '',
+    webhookVerifyToken: row.webhook_verify_token || process.env.META_WA_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || '',
     botEnabled: row.bot_enabled ?? true,
     deepseekApiKey: row.deepseek_api_key || process.env.DEEPSEEK_API_KEY || '',
     aiModel: row.ai_model || process.env.DEEPSEEK_MODEL || 'deepseek-chat',
@@ -268,7 +259,7 @@ export async function getWhatsAppConfig(tenantId = null) {
       wabaId: tenantWa.wabaId || '',
       phoneNumberId: tenantWa.phoneNumberId || '',
       accessToken: tenantWa.accessToken || '',
-      webhookVerifyToken: tenantWa.webhookVerifyToken || 'realsalepro_wa_secret',
+      webhookVerifyToken: tenantWa.webhookVerifyToken || '',
       botEnabled: tenantWa.botEnabled ?? true,
       aiProvider: tenantWa.aiProvider || 'builtin',
       aiApiKey: tenantWa.aiApiKey || tenantWa.deepseekApiKey || '',
@@ -309,7 +300,7 @@ export async function getWhatsAppConfig(tenantId = null) {
       wabaId: '',
       phoneNumberId: '',
       accessToken: '',
-      webhookVerifyToken: 'realsalepro_wa_secret',
+      webhookVerifyToken: '',
       botEnabled: true,
       aiProvider: 'builtin',
       aiApiKey: '',
@@ -357,12 +348,12 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
     const existingWa = currentSettings.integrations?.whatsapp || {};
 
     let tokenToSave = accessToken;
-    if (accessToken && accessToken.includes('••')) {
+    if (accessToken && isMaskedSecret(accessToken)) {
       tokenToSave = existingWa.accessToken;
     }
 
     let keyToSave = aiApiKey || deepseekApiKey;
-    if (keyToSave && keyToSave.includes('••')) {
+    if (keyToSave && isMaskedSecret(keyToSave)) {
       keyToSave = existingWa.aiApiKey || existingWa.deepseekApiKey;
     }
 
@@ -409,14 +400,14 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
 
   // If token is masked (e.g. EAAB...*** or ••), preserve existing token
   let tokenToSave = accessToken;
-  if (accessToken && (accessToken.includes('***') || accessToken.includes('••'))) {
+  if (accessToken && isMaskedSecret(accessToken)) {
     const existing = await getWhatsAppConfig();
     tokenToSave = existing.accessToken;
   }
 
   // If DeepSeek API key is masked, preserve existing key
   let deepseekKeyToSave = deepseekApiKey || aiApiKey;
-  if (deepseekKeyToSave && (deepseekKeyToSave.includes('***') || deepseekKeyToSave.includes('••'))) {
+  if (deepseekKeyToSave && isMaskedSecret(deepseekKeyToSave)) {
     const existing = await getWhatsAppConfig();
     deepseekKeyToSave = existing.deepseekApiKey;
   }
@@ -463,7 +454,8 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
  */
 export async function testMetaConnection({ phoneNumberId = null, accessToken = null, tenantId = null } = {}) {
   let targetPhoneId = phoneNumberId;
-  let targetToken = accessToken;
+  // The UI only ever holds a masked token; a masked or blank value means "use the stored one".
+  let targetToken = suppliedSecret(accessToken);
 
   if (tenantId && (!targetPhoneId || !targetToken)) {
     const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
