@@ -104,12 +104,9 @@ export function isPlatformRole(user) {
   if (!user) return false;
   const role = normalizeRole(user.role);
   if (role === 'platform_admin') return true;
-  const email = (user.email || '').toLowerCase().trim();
-  if (
-    email === 'admin@realsalepro.com' ||
-    email === 'admin@salespro.com' ||
-    email === 'kumaranujranchi@gmail.com'
-  ) return true;
+  // Platform access comes only from the role stored in the database. It used to be granted to fixed
+  // email addresses as well, which handed platform-wide access to a workspace owner account and to
+  // anyone who could register or log in with one of those addresses.
   if (!user.tenant_id && role === 'super_admin') return true;
   return false;
 }

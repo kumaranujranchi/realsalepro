@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -150,7 +151,7 @@ router.post('/', async (req, res) => {
 });
 
 // Update Site Visit (Approval / Driver Assignment / Trip updates)
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('site_visits'), async (req, res) => {
   try {
     const { id } = req.params;
     const b = req.body;
@@ -222,7 +223,7 @@ router.patch('/:id', async (req, res) => {
 });
 
 // Delete Site Visit
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireOwnRecord('site_visits'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM site_visits WHERE id = $1', [id]);

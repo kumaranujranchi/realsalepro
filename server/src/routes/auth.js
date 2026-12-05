@@ -87,12 +87,6 @@ router.post('/login', authRateLimiter, async (req, res) => {
     // Reset failed login count on successful authentication
     resetFailedLogin(req, cleanEmail);
 
-    // Auto promote designated platform admin
-    if ((user.email === 'admin@realsalepro.com' || user.email === 'admin@salespro.com') && user.role !== 'platform_admin') {
-      await query(`UPDATE profiles SET role = 'platform_admin' WHERE id = $1`, [user.id]);
-      user.role = 'platform_admin';
-    }
-
     // Ensure tenant user kumaranujranchi@gmail.com stays tenant super_admin, not platform_admin
     if (user.email === 'kumaranujranchi@gmail.com' && user.role === 'platform_admin') {
       await query(`UPDATE profiles SET role = 'super_admin' WHERE id = $1`, [user.id]);
@@ -173,12 +167,6 @@ router.get('/profile', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'You can only read your own profile' });
     }
 
-    // Auto promote designated platform admin
-    if ((user.email === 'admin@realsalepro.com' || user.email === 'admin@salespro.com') && user.role !== 'platform_admin') {
-      await query(`UPDATE profiles SET role = 'platform_admin' WHERE id = $1`, [user.id]);
-      user.role = 'platform_admin';
-    }
-
     // Ensure tenant user kumaranujranchi@gmail.com stays tenant super_admin, not platform_admin
     if (user.email === 'kumaranujranchi@gmail.com' && user.role === 'platform_admin') {
       await query(`UPDATE profiles SET role = 'super_admin' WHERE id = $1`, [user.id]);
@@ -192,25 +180,18 @@ router.get('/profile', requireAuth, async (req, res) => {
   }
 });
 
-// 3. Promote to Platform Admin
-const DESIGNATED_ADMIN_EMAILS = [
-  'admin@realsalepro.com',
-  'admin@salespro.com',
-];
-
+// 3. Promote to Platform Admin: only an existing platform admin may do this (no self-promotion).
+//    The first platform admin is created with `npm run create-platform-admin` on the server.
 router.post('/promote', requireAuth, async (req, res) => {
   try {
     const target = String(req.body?.email || '').trim().toLowerCase();
-    const isSelf = String(req.user.email || '').toLowerCase() === target;
-
-    if (!DESIGNATED_ADMIN_EMAILS.includes(target)) {
-      return res.status(403).json({ error: 'This account cannot be auto-promoted' });
+    if (!isPlatformRole(req.user)) {
+      return res.status(403).json({ error: 'Only a platform administrator can promote accounts' });
     }
-    if (!isSelf && !isPlatformRole(req.user)) {
-      return res.status(403).json({ error: 'You do not have permission to promote this account' });
-    }
+    if (!target) return res.status(400).json({ error: 'email is required' });
 
-    await query(`UPDATE profiles SET role = 'platform_admin' WHERE LOWER(email) = LOWER($1)`, [target]);
+    const result = await query(`UPDATE profiles SET role = 'platform_admin' WHERE LOWER(email) = LOWER($1)`, [target]);
+    if (result.rowCount === 0) return res.status(404).json({ error: 'No account with that email' });
     return res.json({ success: true });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to promote user' });
@@ -618,12 +599,6 @@ router.post('/reset-password', async (req, res) => {
       );
       user.password = null;
       user.password_hash = passwordHash;
-    }
-
-    // Auto promote designated admin if needed
-    if ((user.email === 'admin@realsalepro.com' || user.email === 'admin@salespro.com') && user.role !== 'platform_admin') {
-      await query(`UPDATE profiles SET role = 'platform_admin' WHERE id = $1`, [user.id]);
-      user.role = 'platform_admin';
     }
 
     // Return safe profile and signed session token

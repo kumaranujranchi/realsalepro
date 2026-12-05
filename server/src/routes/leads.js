@@ -5,6 +5,7 @@ import { dispatchCrmConversionEvent } from '../services/capiService.js';
 import { sendLeadWelcomeWhatsApp } from '../services/whatsappService.js';
 import { getEffectivePermissions, isPlatformRole, normalizeRole } from '../middleware/auth.js';
 import { recordLeadConsent } from '../services/consentService.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -733,7 +734,7 @@ router.post('/bulk-insert', async (req, res) => {
 });
 
 // 4. Update Lead
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('leads'), async (req, res) => {
   try {
     const { id } = req.params;
     const body = req.body;
@@ -816,7 +817,7 @@ router.patch('/:id', async (req, res) => {
 });
 
 // 4a. Explicit Convert Lead to Sale Endpoint
-router.post('/:id/convert', async (req, res) => {
+router.post('/:id/convert', requireOwnRecord('leads'), async (req, res) => {
   try {
     const { id } = req.params;
     const overrides = req.body || {};
@@ -873,7 +874,7 @@ router.post('/bulk-status', async (req, res) => {
 });
 
 // 5. Assign Lead
-router.post('/:id/assign', async (req, res) => {
+router.post('/:id/assign', requireOwnRecord('leads'), async (req, res) => {
   try {
     const { id } = req.params;
     const { sales_executive_id } = req.body;
@@ -929,7 +930,7 @@ router.post('/bulk-project', async (req, res) => {
 });
 
 // 6. Delete Lead
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireOwnRecord('leads'), async (req, res) => {
   try {
     let hasDeletePermission = isPlatformRole(req.user) || req.user?.role === 'super_admin';
     if (!hasDeletePermission && req.user) {
@@ -962,8 +963,11 @@ router.post('/bulk-delete', async (req, res) => {
     if (!Array.isArray(ids) || ids.length === 0) {
       return res.status(400).json({ error: 'ids array is required' });
     }
-    await query(`DELETE FROM leads WHERE id = ANY($1)`, [ids]);
-    return res.json({ success: true, count: ids.length });
+    // Only the caller's own workspace: ids of other tenants are silently skipped.
+    const result = isPlatformRole(req.user)
+      ? await query(`DELETE FROM leads WHERE id = ANY($1)`, [ids])
+      : await query(`DELETE FROM leads WHERE id = ANY($1) AND tenant_id = $2`, [ids, req.user?.tenant_id || null]);
+    return res.json({ success: true, count: result.rowCount });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

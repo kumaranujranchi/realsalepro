@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -107,7 +108,7 @@ router.post('/units', async (req, res) => {
 });
 
 // 4. Delete Single Unit
-router.delete('/units/:id', async (req, res) => {
+router.delete('/units/:id', requireOwnRecord('project_units'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM project_units WHERE id = $1', [id]);
@@ -143,7 +144,7 @@ router.post('/units/bulk', async (req, res) => {
 });
 
 // 6. Get Single Project
-router.get('/:id', async (req, res) => {
+router.get('/:id', requireOwnRecord('projects'), async (req, res) => {
   try {
     const { id } = req.params;
     const result = await query('SELECT * FROM projects WHERE id = $1', [id]);
@@ -211,7 +212,7 @@ router.post('/', async (req, res) => {
 });
 
 // 4. Update Project
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('projects'), async (req, res) => {
   try {
     const { id } = req.params;
     const body = req.body || {};
@@ -267,7 +268,7 @@ router.patch('/:id', async (req, res) => {
 });
 
 // 5. Delete Project
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireOwnRecord('projects'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM projects WHERE id = $1', [id]);

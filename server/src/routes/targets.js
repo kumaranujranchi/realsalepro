@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -72,7 +73,7 @@ router.post('/', async (req, res) => {
 });
 
 // Update Target by ID
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('sales_targets'), async (req, res) => {
   try {
     const { id } = req.params;
     const { target_sqft, target_amount, target_units, start_date, end_date, period_type } = req.body;
@@ -105,7 +106,7 @@ router.patch('/:id', async (req, res) => {
   }
 });
 
-router.put('/:id', async (req, res) => {
+router.put('/:id', requireOwnRecord('sales_targets'), async (req, res) => {
   try {
     const { id } = req.params;
     const { target_sqft, target_amount, target_units, start_date, end_date, period_type } = req.body;
@@ -128,7 +129,7 @@ router.put('/:id', async (req, res) => {
 });
 
 // Delete Target by ID
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireOwnRecord('sales_targets'), async (req, res) => {
   try {
     const { id } = req.params;
     await query(`DELETE FROM sales_targets WHERE id = $1`, [id]);

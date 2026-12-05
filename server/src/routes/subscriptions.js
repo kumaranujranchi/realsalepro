@@ -1,10 +1,40 @@
 import { Router } from 'express';
 import Razorpay from 'razorpay';
 import { query } from '../db/index.js';
-import { requireAuth } from '../middleware/auth.js';
+import { createHmac, timingSafeEqual } from 'crypto';
+import { requireAuth, isPlatformRole } from '../middleware/auth.js';
 import { readPlatformSecret, storePlatformSecret } from '../services/tenantSettingsService.js';
 
 const router = Router();
+
+// Prices live on the server only: the client picks a plan type, never an amount or a tier.
+const PLAN_CONFIGS = {
+  monthly: { period: 'monthly', interval: 1, name: 'RealSalePro Monthly', amount: 150000, currency: 'INR', description: 'Monthly Pro Subscription', months: 1 },
+  semi_annual: { period: 'monthly', interval: 6, name: 'RealSalePro Semi-Annual', amount: 720000, currency: 'INR', description: '6-Month Pro Subscription', months: 6 },
+  yearly: { period: 'yearly', interval: 1, name: 'RealSalePro Yearly', amount: 1200000, currency: 'INR', description: 'Yearly Pro Subscription', months: 12 },
+};
+const cycleForPlanName = (name) => Object.keys(PLAN_CONFIGS).find((k) => PLAN_CONFIGS[k].name === name) || null;
+
+function nextBillingDateFor(cycle) {
+  const d = new Date();
+  d.setMonth(d.getMonth() + (PLAN_CONFIGS[cycle]?.months || 1));
+  return d;
+}
+
+/** Tenant a billing call acts on: platform users may name any tenant, everyone else only their own. */
+function billingTenant(req, requested) {
+  if (isPlatformRole(req.user)) return { tenantId: requested || req.user?.tenant_id || null };
+  const own = req.user?.tenant_id || null;
+  if (requested && String(requested) !== String(own)) return { error: 'You can only manage billing for your own workspace' };
+  return { tenantId: own };
+}
+
+/** Constant-time check of Razorpay's subscription checkout signature: HMAC-SHA256(payment_id|subscription_id). */
+function validSubscriptionSignature(keySecret, paymentId, subscriptionId, signature) {
+  if (!keySecret || typeof signature !== 'string' || !/^[0-9a-f]{64}$/i.test(signature)) return false;
+  const expected = createHmac('sha256', keySecret).update(`${paymentId}|${subscriptionId}`).digest();
+  return timingSafeEqual(expected, Buffer.from(signature, 'hex'));
+}
 
 /**
  * Retrieve active Razorpay credentials:
@@ -64,9 +94,9 @@ router.get('/config', async (req, res) => {
 // 2. Save Payment Gateway Credentials (Super Admin or Platform Admin)
 router.post('/config', requireAuth, async (req, res) => {
   try {
-    const role = (req.user?.role || '').toLowerCase().replace(/[\s_-]+/g, '_');
-    if (role !== 'super_admin' && role !== 'platform_admin') {
-      return res.status(403).json({ error: 'Only Super Admin can configure payment gateway credentials' });
+    // These are the platform's own Razorpay keys (every workspace pays into them): platform admins only.
+    if (!isPlatformRole(req.user)) {
+      return res.status(403).json({ error: 'Only a platform administrator can configure payment gateway credentials' });
     }
 
     const { key_id, key_secret } = req.body;
@@ -112,9 +142,9 @@ router.post('/config', requireAuth, async (req, res) => {
 // 3. Instant Demo / Test Mode Activation for Admins
 router.post('/activate-test-mode', requireAuth, async (req, res) => {
   try {
-    const role = (req.user?.role || '').toLowerCase().replace(/[\s_-]+/g, '_');
-    if (role !== 'super_admin' && role !== 'platform_admin') {
-      return res.status(403).json({ error: 'Only Super Admin can activate plan' });
+    // Grants a paid plan without payment: platform admins only (workspace owners included it before).
+    if (!isPlatformRole(req.user)) {
+      return res.status(403).json({ error: 'Only a platform administrator can activate a plan without payment' });
     }
 
     const { tenantId, planTier = 'pro', billingCycle = 'monthly' } = req.body;
@@ -122,15 +152,10 @@ router.post('/activate-test-mode', requireAuth, async (req, res) => {
     if (!targetTenantId) {
       return res.status(400).json({ error: 'tenantId is required' });
     }
+    if (!['free', 'pro'].includes(planTier)) return res.status(400).json({ error: 'Invalid plan tier' });
+    if (!PLAN_CONFIGS[billingCycle]) return res.status(400).json({ error: 'Invalid billing cycle' });
 
-    const nextBillingDate = new Date();
-    if (billingCycle === 'yearly') {
-      nextBillingDate.setFullYear(nextBillingDate.getFullYear() + 1);
-    } else if (billingCycle === 'semi_annual') {
-      nextBillingDate.setMonth(nextBillingDate.getMonth() + 6);
-    } else {
-      nextBillingDate.setMonth(nextBillingDate.getMonth() + 1);
-    }
+    const nextBillingDate = nextBillingDateFor(billingCycle);
 
     await query(`
       UPDATE tenants
@@ -145,9 +170,9 @@ router.post('/activate-test-mode', requireAuth, async (req, res) => {
     // Optional: insert into billing history if table exists
     try {
       await query(`
-        INSERT INTO billing_history (tenant_id, amount, status, description, created_at)
-        VALUES ($1, $2, 'paid', $3, CURRENT_TIMESTAMP)
-      `, [targetTenantId, billingCycle === 'yearly' ? 1200000 : billingCycle === 'semi_annual' ? 720000 : 150000, `Pro Plan (${billingCycle}) - Activated in Test Mode`]);
+        INSERT INTO billing_history (tenant_id, amount, status, razorpay_payment_id, description, created_at)
+        VALUES ($1, 0, 'test', $2, $3, CURRENT_TIMESTAMP)
+      `, [targetTenantId, `test_${Date.now()}`, `Pro Plan (${billingCycle}) - activated in test mode by a platform admin, no payment`]);
     } catch (_) {
       // Ignore if billing_history schema differs
     }
@@ -168,7 +193,10 @@ router.post('/activate-test-mode', requireAuth, async (req, res) => {
 // 4. Create Razorpay Subscription
 router.post('/create', async (req, res) => {
   try {
-    const { tenantId, tenantName, customerEmail, customerContact, planType } = req.body;
+    const { tenantName, customerEmail, customerContact, planType } = req.body;
+    const { tenantId, error: scopeError } = billingTenant(req, req.body.tenantId);
+    if (scopeError) return res.status(403).json({ error: scopeError });
+    if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
 
     const { key_id, key_secret } = await getRazorpayCredentials();
 
@@ -181,13 +209,7 @@ router.post('/create', async (req, res) => {
 
     const instance = new Razorpay({ key_id, key_secret });
 
-    const planConfigs = {
-      monthly: { period: 'monthly', interval: 1, name: 'RealSalePro Monthly', amount: 150000, currency: 'INR', description: 'Monthly Pro Subscription' },
-      semi_annual: { period: 'monthly', interval: 6, name: 'RealSalePro Semi-Annual', amount: 720000, currency: 'INR', description: '6-Month Pro Subscription' },
-      yearly: { period: 'yearly', interval: 1, name: 'RealSalePro Yearly', amount: 1200000, currency: 'INR', description: 'Yearly Pro Subscription' }
-    };
-
-    const config = planConfigs[planType];
+    const config = PLAN_CONFIGS[planType];
     if (!config) return res.status(400).json({ error: 'Invalid plan type' });
 
     // Fetch existing plans to check for duplicates
@@ -258,7 +280,12 @@ router.post('/create', async (req, res) => {
 // 5. Create Razorpay Order
 router.post('/create-payment-order', async (req, res) => {
   try {
+    // Not used by the app; an order for any amount only makes sense for platform staff.
+    if (!isPlatformRole(req.user)) {
+      return res.status(403).json({ error: 'Only a platform administrator can create payment orders' });
+    }
     const { amount, currency = 'INR', receipt } = req.body;
+    if (!(Number(amount) > 0)) return res.status(400).json({ error: 'A positive amount is required' });
 
     const { key_id, key_secret } = await getRazorpayCredentials();
     if (!key_id || !key_secret) {
@@ -292,52 +319,49 @@ router.post('/create-payment-order', async (req, res) => {
 // 6. Verify and Confirm Subscription Payment
 router.post('/verify', requireAuth, async (req, res) => {
   try {
-    const {
-      tenantId,
-      subscriptionId,
-      paymentId,
-      signature,
-      planTier = 'pro',
-      billingCycle = 'monthly'
-    } = req.body;
-
-    const targetTenantId = tenantId || req.user?.tenant_id;
+    const { subscriptionId, paymentId, signature } = req.body;
+    const { tenantId: targetTenantId, error: scopeError } = billingTenant(req, req.body.tenantId);
+    if (scopeError) return res.status(403).json({ error: scopeError });
     if (!targetTenantId) {
       return res.status(400).json({ error: 'tenantId is required' });
     }
+    if (!subscriptionId || !paymentId || !signature) {
+      return res.status(400).json({ error: 'subscriptionId, paymentId and signature are required' });
+    }
 
-    const { key_secret } = await getRazorpayCredentials();
+    const { key_id, key_secret } = await getRazorpayCredentials();
+    if (!key_id || !key_secret) {
+      return res.status(503).json({ error: 'Payment gateway is not configured', code: 'MISSING_RAZORPAY_KEYS' });
+    }
 
-    // Verify signature if key_secret and signature are present
-    if (key_secret && signature && subscriptionId && paymentId) {
-      try {
-        const crypto = await import('crypto');
-        const expectedSignature = crypto
-          .createHmac('sha256', key_secret)
-          .update(`${paymentId}|${subscriptionId}`)
-          .digest('hex');
+    // Only Razorpay can produce this signature: without it nothing proves a payment happened.
+    if (!validSubscriptionSignature(key_secret, paymentId, subscriptionId, signature)) {
+      console.warn('[billing] rejected subscription verification with an invalid signature', { tenantId: targetTenantId, subscriptionId });
+      return res.status(400).json({ error: 'Payment could not be verified' });
+    }
 
-        if (expectedSignature !== signature) {
-          console.warn('Subscription signature mismatch (continuing activation with caution):', { expectedSignature, signature });
-        }
-      } catch (sigErr) {
-        console.warn('Error during signature validation:', sigErr.message);
+    // Plan and tenant come from Razorpay's record of the subscription, not from the request.
+    let billingCycle;
+    try {
+      const instance = new Razorpay({ key_id, key_secret });
+      const subscription = await instance.subscriptions.fetch(subscriptionId);
+      const ownerTenant = subscription?.notes?.tenant_id;
+      if (ownerTenant && String(ownerTenant) !== String(targetTenantId)) {
+        return res.status(403).json({ error: 'This subscription belongs to another workspace' });
       }
+      const plan = await instance.plans.fetch(subscription.plan_id);
+      billingCycle = cycleForPlanName(plan?.item?.name);
+    } catch (rzErr) {
+      console.error('[billing] could not fetch the subscription from Razorpay:', rzErr?.error?.description || rzErr?.message || rzErr?.statusCode || 'unknown error');
+      return res.status(502).json({ error: 'Could not confirm the subscription with the payment gateway. Please contact support.' });
+    }
+    if (!billingCycle) {
+      return res.status(400).json({ error: 'Unknown subscription plan' });
     }
 
-    const nextBillingDate = new Date();
-    let amountInRupees = 1500;
-    if (billingCycle === 'yearly') {
-      nextBillingDate.setFullYear(nextBillingDate.getFullYear() + 1);
-      amountInRupees = 12000;
-    } else if (billingCycle === 'semi_annual') {
-      nextBillingDate.setMonth(nextBillingDate.getMonth() + 6);
-      amountInRupees = 7200;
-    } else {
-      nextBillingDate.setMonth(nextBillingDate.getMonth() + 1);
-      amountInRupees = 1500;
-    }
-    const amountInPaise = amountInRupees * 100;
+    const planTier = 'pro';
+    const nextBillingDate = nextBillingDateFor(billingCycle);
+    const amountInPaise = PLAN_CONFIGS[billingCycle].amount;
 
     // Update tenant subscription status in database
     await query(`
@@ -346,20 +370,22 @@ router.post('/verify', requireAuth, async (req, res) => {
           subscription_status = 'active',
           billing_cycle = $2,
           next_billing_date = $3,
-          razorpay_customer_id = COALESCE(razorpay_customer_id, $4),
+          subscription_id = $4,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $5
-    `, [planTier, billingCycle, nextBillingDate.toISOString(), subscriptionId || null, targetTenantId]);
+    `, [planTier, billingCycle, nextBillingDate.toISOString(), subscriptionId, targetTenantId]);
 
     // Insert record into billing_history (amount stored in paise for Razorpay standard)
     try {
+      // Once per payment, even if the same verification is sent again.
       await query(`
         INSERT INTO billing_history (tenant_id, amount, status, razorpay_payment_id, description, created_at)
-        VALUES ($1, $2, 'paid', $3, $4, CURRENT_TIMESTAMP)
+        SELECT $1, $2, 'paid', $3, $4, CURRENT_TIMESTAMP
+        WHERE NOT EXISTS (SELECT 1 FROM billing_history WHERE razorpay_payment_id = $3)
       `, [
         targetTenantId,
         amountInPaise,
-        paymentId || `pay_${Date.now()}`,
+        paymentId,
         `RealSalePro Pro Plan (${billingCycle}) via Razorpay`
       ]);
     } catch (bhErr) {

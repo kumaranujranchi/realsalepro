@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query } from '../db/index.js';
 import { createSaleFromLead } from '../services/leadToSale.js';
 import { dispatchCrmConversionEvent } from '../services/capiService.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -101,7 +102,7 @@ router.get('/notifications', async (req, res) => {
   }
 });
 
-router.patch('/notifications/:id/read', async (req, res) => {
+router.patch('/notifications/:id/read', requireOwnRecord('notifications'), async (req, res) => {
   try {
     await query('UPDATE notifications SET is_read = true WHERE id = $1', [req.params.id]);
     return res.json({ success: true });
@@ -251,7 +252,7 @@ router.post('/incentives', async (req, res) => {
   }
 });
 
-router.patch('/incentives/:id', async (req, res) => {
+router.patch('/incentives/:id', requireOwnRecord('incentives'), async (req, res) => {
   try {
     const { sales_executive_id, calculation_month, calculation_year, total_incentive_amount, status } = req.body;
     await query(
@@ -270,7 +271,7 @@ router.patch('/incentives/:id', async (req, res) => {
   }
 });
 
-router.delete('/incentives/:id', async (req, res) => {
+router.delete('/incentives/:id', requireOwnRecord('incentives'), async (req, res) => {
   try {
     await query('DELETE FROM incentives WHERE id = $1', [req.params.id]);
     return res.json({ success: true });
@@ -315,7 +316,7 @@ router.get('/support-tickets', async (req, res) => {
   }
 });
 
-router.patch('/support-tickets/:id', async (req, res) => {
+router.patch('/support-tickets/:id', requireOwnRecord('support_tickets'), async (req, res) => {
   try {
     const { status, resolution_notes } = req.body;
     await query(

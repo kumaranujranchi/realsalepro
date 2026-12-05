@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query } from '../db/index.js';
 import { syncConvertedLeadsForTenant } from '../services/leadToSale.js';
 import { getEffectivePermissions, isPlatformRole, normalizeRole } from '../middleware/auth.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -549,7 +550,7 @@ router.post('/', async (req, res) => {
 });
 
 // 3. Update Sale
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('sales'), async (req, res) => {
   try {
     const { id } = req.params;
     const b = req.body;
@@ -674,7 +675,7 @@ router.post('/payments', async (req, res) => {
 });
 
 // Delete Payment
-router.delete('/payments/:id', async (req, res) => {
+router.delete('/payments/:id', requireOwnRecord('payments'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM payments WHERE id = $1', [id]);

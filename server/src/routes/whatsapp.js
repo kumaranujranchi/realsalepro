@@ -95,6 +95,32 @@ const WA_ADMIN_ROLES = ['super_admin', 'admin', 'director'];
 const isWhatsAppAdmin = (user) => isPlatformRole(user) || WA_ADMIN_ROLES.includes(String(user?.role || '').toLowerCase());
 
 /**
+ * Loads the conversation in req.params.id if the caller may act on it, else { status, error }.
+ * Platform users: any conversation. Everyone else: only conversations of their own tenant (never the
+ * platform's own, tenant-less conversations); a workspace owner (super_admin) is an admin of their own
+ * tenant only. Non-admin agents: only conversations assigned to them or unassigned, unless
+ * enforceAssignment is false.
+ */
+async function authorizeConversation(req, { adminOnly = false, enforceAssignment = true } = {}) {
+  const isPlatform = isPlatformRole(req.user);
+  const isAdmin = isWhatsAppAdmin(req.user);
+  if (adminOnly && !isAdmin) return { status: 403, error: 'Only administrators can do this.' };
+
+  const r = await query('SELECT * FROM whatsapp_conversations WHERE id = $1', [req.params.id]);
+  const conv = r.rows[0];
+  if (!conv) return { status: 404, error: 'Conversation not found' };
+  if (isPlatform) return { conv, isAdmin, isPlatform };
+
+  if (!req.user?.tenant_id || !conv.tenant_id || String(conv.tenant_id) !== String(req.user.tenant_id)) {
+    return { status: 403, error: 'Access denied to this conversation' };
+  }
+  if (enforceAssignment && !isAdmin && conv.assigned_to && conv.assigned_to !== req.user.id) {
+    return { status: 403, error: 'Access denied: this conversation is assigned to another team member.' };
+  }
+  return { conv, isAdmin, isPlatform };
+}
+
+/**
  * Which WhatsApp account a request acts on. `null` means the platform's own account.
  * Platform admins may pick any tenant (or the platform) with tenant_id / scope.
  * Everyone else is pinned to their own tenant: a client-supplied tenant_id is never trusted, and a
@@ -428,25 +454,8 @@ router.get('/conversations', requireAuth, async (req, res) => {
 
 router.get('/conversations/:id/messages', requireAuth, async (req, res) => {
   try {
-    const isPlatform = isPlatformRole(req.user);
-    const userRole = (req.user?.role || '').toLowerCase();
-    const isTenantAdmin = isPlatform || ['super_admin', 'admin', 'director'].includes(userRole);
-
-    const convCheck = await query('SELECT tenant_id, assigned_to FROM whatsapp_conversations WHERE id = $1', [req.params.id]);
-    if (!convCheck.rows[0]) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-    const convRow = convCheck.rows[0];
-
-    if (!isPlatform && userRole !== 'super_admin' && userRole !== 'platform_admin') {
-      if (!req.user?.tenant_id || (convRow.tenant_id && convRow.tenant_id !== req.user.tenant_id)) {
-        return res.status(403).json({ error: 'Access denied to this conversation' });
-      }
-      // Non-admin agent check: must be assigned to this conversation
-      if (!isTenantAdmin && convRow.assigned_to && convRow.assigned_to !== req.user?.id) {
-        return res.status(403).json({ error: 'Access denied: this conversation is assigned to another team member.' });
-      }
-    }
+    const access = await authorizeConversation(req);
+    if (access.error) return res.status(access.status).json({ error: access.error });
 
     const messages = await getConversationMessages(req.params.id);
     return res.json({ success: true, messages });
@@ -462,24 +471,8 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Message text is required' });
     }
 
-    const isPlatform = isPlatformRole(req.user);
-    const userRole = (req.user?.role || '').toLowerCase();
-    const isTenantAdmin = isPlatform || ['super_admin', 'admin', 'director'].includes(userRole);
-
-    const convCheck = await query('SELECT tenant_id, assigned_to FROM whatsapp_conversations WHERE id = $1', [req.params.id]);
-    if (!convCheck.rows[0]) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-    const convRow = convCheck.rows[0];
-
-    if (!isPlatform && userRole !== 'super_admin' && userRole !== 'platform_admin') {
-      if (!req.user?.tenant_id || (convRow.tenant_id && convRow.tenant_id !== req.user.tenant_id)) {
-        return res.status(403).json({ error: 'Access denied to this conversation' });
-      }
-      if (!isTenantAdmin && convRow.assigned_to && convRow.assigned_to !== req.user?.id) {
-        return res.status(403).json({ error: 'Access denied: this conversation is assigned to another team member.' });
-      }
-    }
+    const access = await authorizeConversation(req);
+    if (access.error) return res.status(access.status).json({ error: access.error });
 
     const agentName = req.user?.full_name || 'Agent';
     const result = await sendAgentReply({
@@ -498,30 +491,21 @@ router.post('/conversations/:id/reply', requireAuth, async (req, res) => {
 router.post('/conversations/:id/assign', requireAuth, async (req, res) => {
   try {
     const { agentId } = req.body;
-    const isPlatform = isPlatformRole(req.user);
-    const tenantId = req.user?.tenant_id;
-    const userRole = (req.user?.role || '').toLowerCase();
-    const isTenantAdmin = isPlatform || ['super_admin', 'admin', 'director'].includes(userRole);
-
-    if (!isTenantAdmin) {
+    if (!isWhatsAppAdmin(req.user)) {
       return res.status(403).json({ error: 'Only administrators can reassign conversations.' });
     }
-
-    let convCheck;
-    if (isPlatform || userRole === 'super_admin' || userRole === 'platform_admin') {
-      convCheck = await query('SELECT * FROM whatsapp_conversations WHERE id = $1', [req.params.id]);
-    } else {
-      convCheck = await query('SELECT * FROM whatsapp_conversations WHERE id = $1 AND tenant_id = $2', [req.params.id, tenantId]);
-    }
-
-    if (!convCheck.rows[0]) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
+    const access = await authorizeConversation(req, { adminOnly: true });
+    if (access.error) return res.status(access.status).json({ error: access.error });
 
     let agentName = 'Unassigned';
     if (agentId) {
-      const agentRes = await query('SELECT full_name FROM profiles WHERE id = $1', [agentId]);
-      agentName = agentRes.rows[0]?.full_name || 'Agent';
+      // The agent must belong to the conversation's workspace.
+      const agentRes = await query(
+        'SELECT full_name FROM profiles WHERE id = $1 AND tenant_id IS NOT DISTINCT FROM $2',
+        [agentId, access.conv.tenant_id]
+      );
+      if (!agentRes.rows[0]) return res.status(400).json({ error: 'This team member is not part of the workspace.' });
+      agentName = agentRes.rows[0].full_name || 'Agent';
     }
 
     await query(`
@@ -608,18 +592,8 @@ router.post('/agents-access', requireAuth, async (req, res) => {
 router.post('/conversations/:id/toggle-bot', requireAuth, async (req, res) => {
   try {
     const { status } = req.body;
-    const isPlatform = isPlatformRole(req.user);
-    const convCheck = await query('SELECT tenant_id FROM whatsapp_conversations WHERE id = $1', [req.params.id]);
-    if (!convCheck.rows[0]) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-    const convTenantId = convCheck.rows[0].tenant_id;
-
-    if (!isPlatform) {
-      if (!req.user?.tenant_id || convTenantId !== req.user.tenant_id) {
-        return res.status(403).json({ error: 'Access denied to this conversation' });
-      }
-    }
+    const access = await authorizeConversation(req, { enforceAssignment: false });
+    if (access.error) return res.status(access.status).json({ error: access.error });
 
     const updated = await toggleBotStatus({ conversationId: req.params.id, status });
     return res.json({ success: true, conversation: updated });
@@ -639,6 +613,9 @@ router.post('/conversations/:id/label', requireAuth, async (req, res) => {
     if (!label) {
       return res.status(400).json({ error: 'Classification label is required' });
     }
+    // Labels train the tenant's lead-classification patterns: only people who may see the chat can label it.
+    const access = await authorizeConversation(req);
+    if (access.error) return res.status(access.status).json({ error: access.error });
 
     const result = await recordConversationFeedback({
       conversationId: req.params.id,

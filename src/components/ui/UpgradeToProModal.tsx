@@ -78,11 +78,8 @@ export function UpgradeToProModal({
     profile?.role === 'platform_admin' ||
     profile?.role === 'admin';
 
-  const isPlatformSuperAdmin =
-    normalizedRole === 'super_admin' ||
-    normalizedRole === 'platform_admin' ||
-    profile?.role === 'super_admin' ||
-    profile?.role === 'platform_admin';
+  // Test-mode activation is for platform staff only (super_admin is a workspace owner); the server enforces this too.
+  const isPlatformSuperAdmin = normalizedRole === 'platform_admin';
 
   const activePlan = PLANS.find(p => p.id === selectedCycle) || PLANS[2];
 
@@ -153,10 +150,13 @@ export function UpgradeToProModal({
             toast.success('🎉 Pro Plan activated successfully! Welcome to Pro!');
             onClose();
           } catch (verifyErr: any) {
-            console.error('Subscription verification warning:', verifyErr);
-            toast.success('Payment received! Activating Pro Plan...');
+            // The plan is only activated once the server has verified the payment with Razorpay.
+            console.error('Subscription verification failed:', verifyErr);
+            toast.error(
+              `We could not confirm your payment yet${verifyErr?.message ? ` (${verifyErr.message})` : ''}. ` +
+              'If money was deducted, contact support with payment ID ' + (paymentResponse.razorpay_payment_id || '') + '.'
+            );
             invalidateQuery('tenants');
-            onClose();
           }
         },
         modal: {

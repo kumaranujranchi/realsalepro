@@ -265,7 +265,23 @@ router.patch('/:id', requireTenantAccess, requireRole('super_admin', 'admin'), a
   try {
     const { id } = req.params;
     const { name, settings, subscription_status, plan_tier, is_active } = req.body;
-    
+
+    // Billing fields belong to the platform (and to verified payments, routes/subscriptions.js).
+    // A workspace's own admins may only move to the free plan or cancel; anything else is refused,
+    // otherwise any workspace could give itself Pro, or reactivate itself, with one request.
+    if (!isPlatformRole(req.user) && (subscription_status !== undefined || plan_tier !== undefined || is_active !== undefined)) {
+      const cur = (await query('SELECT plan_tier, subscription_status, is_active FROM tenants WHERE id = $1', [id])).rows[0];
+      if (!cur) return res.status(404).json({ error: 'Tenant not found' });
+      const movingToFree = plan_tier === 'free';
+      const planOk = plan_tier === undefined || plan_tier === cur.plan_tier || movingToFree;
+      const statusOk = subscription_status === undefined || subscription_status === cur.subscription_status
+        || subscription_status === 'cancelled' || (movingToFree && subscription_status === 'active');
+      const activeOk = is_active === undefined || is_active === cur.is_active;
+      if (!planOk || !statusOk || !activeOk) {
+        return res.status(403).json({ error: 'Plan and account status can only be changed through billing or by the platform team' });
+      }
+    }
+
     const fields = [];
     const values = [];
     let idx = 1;

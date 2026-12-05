@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { isPlatformRole, requireRole, sanitizeProfile } from '../middleware/auth.js';
+import { requireOwnRecord } from '../middleware/recordAccess.js';
 
 const router = Router();
 
@@ -202,7 +203,7 @@ router.post('/', requireRole('super_admin', 'admin', 'director'), async (req, re
 });
 
 // 3. Update Profile
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireOwnRecord('profiles'), async (req, res) => {
   try {
     const { id } = req.params;
     const canManageUsers =
@@ -339,7 +340,7 @@ router.post('/reset-password', requireRole('platform_admin', 'super_admin', 'adm
 });
 
 // 3c. Delete User / Profile
-router.delete('/:id', requireRole('platform_admin', 'super_admin', 'admin', 'director'), async (req, res) => {
+router.delete('/:id', requireOwnRecord('profiles'), requireRole('platform_admin', 'super_admin', 'admin', 'director'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!id) return res.status(400).json({ error: 'User ID is required' });
@@ -420,7 +421,7 @@ router.post('/roles', async (req, res) => {
 });
 
 // 6. Update Role
-router.patch('/roles/:id', async (req, res) => {
+router.patch('/roles/:id', requireOwnRecord('tenant_roles'), async (req, res) => {
   try {
     const { id } = req.params;
     const { name, description, permissions } = req.body;
@@ -454,7 +455,7 @@ router.patch('/roles/:id', async (req, res) => {
 });
 
 // 7. Delete Role
-router.delete('/roles/:id', async (req, res) => {
+router.delete('/roles/:id', requireOwnRecord('tenant_roles'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM tenant_roles WHERE id = $1 AND (is_system = false OR is_system IS NULL)', [id]);
@@ -532,7 +533,7 @@ router.post('/departments', async (req, res) => {
 });
 
 // 10. Update Department
-router.patch('/departments/:id', async (req, res) => {
+router.patch('/departments/:id', requireOwnRecord('departments'), async (req, res) => {
   try {
     const { id } = req.params;
     const { name, description, is_active, custom_fields } = req.body;
@@ -578,7 +579,7 @@ router.patch('/departments/:id', async (req, res) => {
 });
 
 // 11. Delete Department
-router.delete('/departments/:id', async (req, res) => {
+router.delete('/departments/:id', requireOwnRecord('departments'), async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM departments WHERE id = $1', [id]);

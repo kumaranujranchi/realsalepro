@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState, ReactNode } from 'react';
-import { useQuery, useMutation, useBackend } from "../lib/reactive";
+import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { useQuery, useBackend } from "../lib/reactive";
 import { api, Id } from '../lib/api-endpoints';
 import { authService } from '../lib/services';
 import { getAuthToken, getStoredSessionUser, handleSessionExpired, setAuthToken, setStoredSessionUser } from '../lib/auth-token';
@@ -51,8 +51,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   ) as Profile | null | undefined;
   const profileData = offline ? offline.profile : fetchedProfile;
 
-  const promoteMutation = useMutation(api.profiles.promoteToPlatformAdmin);
-  const promotedEmailRef = useRef<string | null>(null);
 
   // Fetch affiliate campaign from the backend
   const fetchedAffiliate = useQuery(api.referrals.getCampaignByCreator,
@@ -72,12 +70,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [tenant, setTenant] = useState<Tenant | null>(offline?.tenant ?? null);
   const [affiliate, setAffiliate] = useState<ReferralCampaign | null>(offline?.affiliate ?? null);
 
-  // Determine if current logged in user is genuine SaaS/Platform Admin
-  // (Strict check based on underlying database profile/session email)
+  // Genuine SaaS/Platform Admin: decided only by the role stored in the database, never by email
+  // (the server enforces the same rule; an email-based check here would only show screens that fail).
   const isActualPlatformAdmin = Boolean(
-    (profileData && (profileData.role === 'platform_admin' || profileData.email === 'admin@realsalepro.com' || profileData.email === 'kumaranujranchi@gmail.com')) ||
-    (profile && (profile.email === 'admin@realsalepro.com' || profile.email === 'kumaranujranchi@gmail.com' || (profile as any)._actual_role === 'platform_admin')) ||
-    (sessionUser && (sessionUser.email === 'admin@realsalepro.com' || sessionUser.email === 'admin@salespro.com' || sessionUser.email === 'kumaranujranchi@gmail.com'))
+    (profileData && profileData.role === 'platform_admin') ||
+    (profile && (profile as any)._actual_role === 'platform_admin')
   );
 
   // Local dev builds (`vite dev`) let ANY user preview another role's UI via the
@@ -144,26 +141,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (profileData !== undefined) {
       // profileData resolved from the backend (either a profile or null)
+      // Platform access comes only from the role in the database (no email-based promotion).
       const p = profileData;
-      
-      // Auto-promote if this is the designated admin account.
-      // Guarded by a ref so a refetch never re-triggers the promote call
-      // (promote invalidates queries, which would refetch and loop forever).
-      if (
-        p &&
-        p.email === 'admin@realsalepro.com' &&
-        p.role !== 'platform_admin' &&
-        promotedEmailRef.current !== p.email
-      ) {
-        promotedEmailRef.current = p.email;
-        const adminProfile = { ...p, id: p._id as string } as Profile;
-        setProfile(adminProfile);
-        promoteMutation({ email: p.email }).catch(console.error);
-      } else {
-        setProfile(p ? { ...p, id: p._id as string } as Profile : null);
-      }
+      setProfile(p ? { ...p, id: p._id as string } as Profile : null);
     }
-  }, [profileData, promoteMutation]);
+  }, [profileData]);
 
   useEffect(() => {
     if (tenantData !== undefined) {
@@ -223,7 +205,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
-    promotedEmailRef.current = null;
     if (import.meta.env.DEV) clearOfflineSession();
     setActiveRoleOverrideState(null);
     try {
