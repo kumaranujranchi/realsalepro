@@ -7,6 +7,7 @@ import {
 } from './leadIntelligenceService.js';
 import { recordLeadConsent, processDataErasureRequest } from './consentService.js';
 import { isMaskedSecret, suppliedSecret } from '../utils/secrets.js';
+import { graphFetch } from '../utils/graph.js';
 import {
   hydrateTenantRow,
   readPlatformSecret,
@@ -516,8 +517,8 @@ export async function testMetaConnection({ phoneNumberId = null, accessToken = n
   }
 
   try {
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(targetPhoneId)}?fields=verified_name,display_phone_number,quality_rating,code_verification_status,name_status,status&access_token=${encodeURIComponent(targetToken)}`;
-    const res = await fetch(url);
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(targetPhoneId)}?fields=verified_name,display_phone_number,quality_rating,code_verification_status,name_status,status`;
+    const res = await graphFetch(url, targetToken);
     const data = await res.json();
 
     if (!res.ok || data.error) {
@@ -2270,8 +2271,8 @@ export async function listMetaTemplates(tenantId = null) {
   }
 
   try {
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(config.wabaId)}/message_templates?limit=100&access_token=${encodeURIComponent(config.accessToken)}`;
-    const res = await fetch(url);
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(config.wabaId)}/message_templates?limit=100`;
+    const res = await graphFetch(url, config.accessToken);
     const data = await res.json();
 
     if (!res.ok || data.error) {

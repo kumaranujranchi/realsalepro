@@ -5,6 +5,7 @@ import { recordLeadConsent } from '../services/consentService.js';
 import { findTenantsByCredential } from '../services/credentialVault.js';
 import { hydrateTenantRow } from '../services/tenantSettingsService.js';
 import { isMaskedSecret } from '../utils/secrets.js';
+import { graphFetch } from '../utils/graph.js';
 
 const router = Router();
 
@@ -279,7 +280,7 @@ async function handleInboundLead(req, res) {
       const pageAccessToken = matchedPage?.accessToken || integration?.accessToken;
       if (pageAccessToken) {
         try {
-          const fbRes = await fetch(`https://graph.facebook.com/v19.0/${lead.leadgen_id}?access_token=${pageAccessToken}`);
+          const fbRes = await graphFetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(lead.leadgen_id)}`, pageAccessToken);
           if (fbRes.ok) {
             const fbData = await fbRes.json();
             const fetchedLead = normalizeLead(fbData);

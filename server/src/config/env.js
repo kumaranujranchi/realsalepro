@@ -7,7 +7,9 @@
  * Values are never printed.
  */
 
+import fs from 'fs';
 import { isVaultEnabled, vaultMode } from '../services/credentialVault.js';
+import { DEFAULT_PRODUCTION_ENV_FILE, loadedEnvFiles } from './loadEnv.js';
 
 const isProduction = () => process.env.NODE_ENV === 'production';
 
@@ -26,6 +28,7 @@ const OPTIONAL = [
   { name: 'RAZORPAY_KEY_ID', why: 'subscription payments' },
   { name: 'RAZORPAY_KEY_SECRET', why: 'subscription payments' },
   { name: 'APP_URL', why: 'webhook URLs shown to admins (defaults to https://realsalepro.com)' },
+  { name: 'CORS_MODE', why: 'browser origin allowlist is only reported, not enforced (set CORS_MODE=enforce)' },
   { name: 'CREDENTIALS_MASTER_KEY', why: 'encrypted storage of tenant integration credentials (stored in plaintext without it)' },
 ];
 
@@ -73,7 +76,41 @@ export function validateEnv() {
     console.log(`🔐 Credential vault enabled (mode: ${vaultMode()}).`);
   }
 
+  checkProductionHosting();
+
   if (isProduction() && process.env.ENABLE_DEV_ROLE_SWITCH === 'true') {
     console.warn('⚠️  ENABLE_DEV_ROLE_SWITCH=true is ignored in production. Remove it from the server env.');
+  }
+}
+
+/** Production-only warnings about where secrets live and how the server reaches its database. */
+function checkProductionHosting() {
+  if (!isProduction()) return;
+  const sources = loadedEnvFiles.map((f) => f.path);
+  console.log(`🔧 Env files loaded: ${sources.length ? sources.join(', ') : 'none (process environment only)'}`);
+
+  const inRepo = loadedEnvFiles.filter((f) => f.inRepo);
+  if (inRepo.length > 0) {
+    console.warn(
+      `⚠️  Secrets are loaded from inside the code checkout (${inRepo.map((f) => f.path).join(', ')}). ` +
+        `Move them to ${DEFAULT_PRODUCTION_ENV_FILE} (chmod 600) and delete the checkout copy.`
+    );
+  }
+  for (const f of loadedEnvFiles.filter((x) => !x.inRepo)) {
+    try {
+      const mode = fs.statSync(f.path).mode & 0o777;
+      if (process.platform !== 'win32' && (mode & 0o077) !== 0) {
+        console.warn(`⚠️  ${f.path} is readable by other users (mode ${mode.toString(8)}). Run: chmod 600 ${f.path}`);
+      }
+    } catch {
+      // permission check is best effort
+    }
+  }
+
+  const ssl = String(process.env.DATABASE_SSL || '').toLowerCase();
+  const url = process.env.DATABASE_URL || '';
+  const remoteDb = url && !url.includes('localhost') && !url.includes('127.0.0.1');
+  if (remoteDb && ssl !== 'verify-full' && !process.env.DATABASE_SSL_CA) {
+    console.warn('⚠️  The database is remote but its TLS certificate is not verified. Set DATABASE_SSL=verify-full (and DATABASE_SSL_CA for RDS).');
   }
 }

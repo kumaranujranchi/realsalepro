@@ -1,6 +1,5 @@
+import './config/loadEnv.js'; // must stay first: loads env files before anything reads process.env
 import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
 import authRoutes from './routes/auth.js';
 import tenantRoutes, { registerTenantHandler } from './routes/tenants.js';
 import profileRoutes from './routes/profiles.js';
@@ -23,16 +22,8 @@ import consentRoutes from './routes/consent.js';
 import { assertJwtSecret, enforceTenantScope, requireAuth } from './middleware/auth.js';
 import { pool } from './db/index.js';
 import { validateEnv } from './config/env.js';
+import { corsMiddleware } from './config/cors.js';
 
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-dotenv.config({ path: path.resolve(__dirname, '../.env') });
-dotenv.config({ path: path.resolve(process.cwd(), '.env') });
-dotenv.config({ path: path.resolve(process.cwd(), 'server/.env') });
 
 // Fail fast: without JWT_SECRET, production tokens would be signed with a secret that is public in this repo.
 assertJwtSecret();
@@ -46,11 +37,8 @@ const PORT = process.env.PORT || 5001;
 app.set('trust proxy', 1);
 
 // Middlewares
-app.use(cors({
-  origin: '*', // Allow frontend domain (CloudFront / S3 / localhost)
-  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
-}));
+// App origins only, except the routes tenants embed on their own websites (config/cors.js).
+app.use(corsMiddleware());
 app.use(express.json({
   limit: '10mb',
   // Keep the exact bytes for webhook routes so their HMAC signatures can be verified.
@@ -144,7 +132,9 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal Server Error', message: err.message });
 });
 
-app.listen(PORT, async () => {
+// API_HOST=127.0.0.1 in production: only nginx on the same machine can reach the API directly.
+// Default (all interfaces) keeps Docker and local setups working.
+app.listen(PORT, process.env.API_HOST || '0.0.0.0', async () => {
   console.log(`🚀 RealSalePro API Server running on port ${PORT}`);
   console.log(`📡 Health check available at http://localhost:${PORT}/health`);
   try {

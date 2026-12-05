@@ -2,6 +2,8 @@
 
 This architecture is optimized for **1,000 to 2,000+ active customers** with **zero per-IO fees**, fixed low monthly costs, and enterprise PostgreSQL database performance.
 
+> **Current production (AWS Lightsail):** setup, secrets location and hardening steps are in [docs/production-server.md](docs/production-server.md). Secrets live in `/etc/realsalepro/api.env`, never in a file inside the repository checkout.
+
 ---
 
 ## 🏗️ Architecture Overview
@@ -44,7 +46,7 @@ This architecture is optimized for **1,000 to 2,000+ active customers** with **z
 ### Run Database Migration & Initial Seed:
 Once you have your `DATABASE_URL`:
 ```bash
-# Set your DATABASE_URL in server/.env, then run:
+# Set DATABASE_URL in server/.env (local) or /etc/realsalepro/api.env (servers), then run:
 npm run server:migrate
 ```
 This automatically executes [`server/schema.sql`](file:///Users/anujkumarsingh/Downloads/salespro/server/schema.sql) and [`server/seed.sql`](file:///Users/anujkumarsingh/Downloads/salespro/server/seed.sql), creating all tables, indexes, default tenant (`SalesPro Core`), and Super Admin (`admin@realsalepro.com`).

@@ -4,31 +4,46 @@
 # Designed for AWS Lightsail -> AWS S3 Object Lock (Compliance Mode)
 # ==============================================================================
 
-set -e
+set -euo pipefail
 
 BACKUP_DATE=$(date +"%Y-%m-%d_%H%M%S")
 TEMP_DIR="/tmp/realsalepro_dpdp_backups"
 BACKUP_FILE="${TEMP_DIR}/dpdp_consent_audit_${BACKUP_DATE}.sql.gz"
+
+# Read database settings from the API env file without executing it: `source` would run any shell code
+# in the file. Only the variables listed below are taken, and only when not already set.
+load_env_file() {
+  local file="$1" line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    # strip one pair of surrounding quotes
+    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
+    case "$key" in
+      BACKUP_DATABASE_URL | DATABASE_URL | PGHOST | PGPORT | PGUSER | PGPASSWORD | PGDATABASE | S3_BACKUP_BUCKET | S3_BACKUP_PREFIX)
+        if [ -z "${!key:-}" ]; then export "$key=$value"; fi
+        ;;
+    esac
+  done < "$file"
+}
+
+for f in "${APP_ENV_FILE:-}" /etc/realsalepro/api.env /var/www/salespro/server/.env ./server/.env; do
+  if [ -n "$f" ] && [ -r "$f" ]; then
+    load_env_file "$f"
+    break
+  fi
+done
+
 S3_BUCKET="${S3_BACKUP_BUCKET:-realsalepro-dpdp-immutable-backups}"
 S3_PREFIX="${S3_BACKUP_PREFIX:-dpdp_audit_ledgers}"
 
-# Automatically load environment variables from server/.env if present
-if [ -f "/var/www/salespro/server/.env" ]; then
-  set -a
-  source /var/www/salespro/server/.env 2>/dev/null || true
-  set +a
-elif [ -f "./server/.env" ]; then
-  set -a
-  source ./server/.env 2>/dev/null || true
-  set +a
-fi
-
-# Database credentials (loaded securely from environment or server/.env)
+# Prefer the dedicated read-only backup login (see docs/production-server.md).
+DB_URL="${BACKUP_DATABASE_URL:-${DATABASE_URL:-}}"
 export PGHOST="${PGHOST:-localhost}"
 export PGPORT="${PGPORT:-5432}"
 export PGUSER="${PGUSER:-salesprouser}"
 export PGDATABASE="${PGDATABASE:-salespro}"
-export PGPASSWORD="${PGPASSWORD}"
 
 echo "======================================================================"
 echo "  RealSalePro: DPDP 3-Year Immutable Audit Backup -> AWS S3"
@@ -50,21 +65,19 @@ if ! command -v pg_dump &> /dev/null; then
 fi
 
 mkdir -p "$TEMP_DIR"
+chmod 700 "$TEMP_DIR"
 
 echo "📦 Step 1: Exporting immutable table 'dpdp_consent_logs'..."
-if [ -n "$DATABASE_URL" ]; then
-  pg_dump "$DATABASE_URL" \
+if [ -n "$DB_URL" ]; then
+  pg_dump "$DB_URL" \
     --table=dpdp_consent_logs \
     --data-only \
     --inserts \
     --no-owner \
     --no-acl | gzip -9 > "$BACKUP_FILE"
 else
-  PGPASSWORD="$PGPASSWORD" pg_dump \
-    -h "$PG_HOST" \
-    -p "$PG_PORT" \
-    -U "$PG_USER" \
-    -d "$PG_DB" \
+  # pg_dump reads PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE from the environment.
+  pg_dump \
     --table=dpdp_consent_logs \
     --data-only \
     --inserts \

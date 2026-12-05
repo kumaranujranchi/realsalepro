@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { query } from '../db/index.js';
 import { hydrateTenantSettings } from './tenantSettingsService.js';
+import { graphFetch } from '../utils/graph.js';
 
 let tableChecked = false;
 async function ensureCapiTableExists() {
@@ -130,14 +131,14 @@ export async function sendMetaCAPIEvent({
     bodyData.test_event_code = testEventCode;
   }
 
-  const endpoint = `https://graph.facebook.com/v19.0/${pixelId}/events?access_token=${accessToken}`;
+  const endpoint = `https://graph.facebook.com/v19.0/${encodeURIComponent(pixelId)}/events`;
 
   let resData = null;
   let isSuccess = false;
   let errorMsg = null;
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await graphFetch(endpoint, accessToken, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

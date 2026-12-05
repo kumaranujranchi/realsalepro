@@ -6,6 +6,14 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Never run two deploys at once; a newer push waits for the running one.
+concurrency:
+  group: deploy-lightsail
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to Lightsail Server
@@ -34,42 +42,36 @@ jobs:
 
       - name: Deploy via SSH to Lightsail
         if: steps.check_secrets.outputs.has_secrets == 'true'
-        uses: appleboy/ssh-action@v1.0.3
+        # Pinned to the commit of v1.0.3: a tag can be moved to different code, a commit cannot.
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262 # v1.0.3
         with:
           host: ${{ steps.check_secrets.outputs.host }}
           username: ${{ secrets.LIGHTSAIL_USERNAME || 'ubuntu' }}
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
           port: ${{ secrets.LIGHTSAIL_PORT || 22 }}
+          # SSH host key check. Set LIGHTSAIL_HOST_FINGERPRINT to the server's SHA256 host key fingerprint
+          # (ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub); without it the host key is not verified.
+          fingerprint: ${{ secrets.LIGHTSAIL_HOST_FINGERPRINT }}
+          command_timeout: 20m
           script: |
-            set -e
+            set -euo pipefail
+            # One deploy at a time on the server, whatever started it.
+            exec 9>/tmp/salespro-deploy.lock
+            flock -w 900 9 || { echo "❌ Another deploy is still running"; exit 1; }
+
             echo "🚀 Deploying updates to /var/www/salespro..."
             cd /var/www/salespro
+            PREV_SHA="$(git rev-parse HEAD)"
 
-            # dist/ is no longer committed; it is built here. Keep a copy of the live build first:
-            # the first deploy after dist/ left Git deletes the tracked copy during the reset.
+            # dist/ is no longer committed; it is built on the server. Keep a copy of the live build: the
+            # first deploy after dist/ left Git deletes the tracked copy during the reset.
             rm -rf /tmp/salespro-dist-live
             if [ -d dist ]; then cp -a dist /tmp/salespro-dist-live; fi
 
+            # reset (not pull) so rewritten history and stray local edits never block a deploy.
             git fetch origin main
             git reset --hard origin/main
-
-            # Keep serving the previous build while the new one is made.
             if [ ! -d dist ] && [ -d /tmp/salespro-dist-live ]; then cp -a /tmp/salespro-dist-live dist; fi
 
-            # Build the frontend into a fresh folder, then swap it in. If the build fails, set -e stops
-            # here and the previous dist/ stays live.
-            npm install --no-audit --no-fund
-            rm -rf dist.new
-            NODE_OPTIONS="--max-old-space-size=1536" BUILD_OUT_DIR=dist.new npm run build
-            rm -rf dist.prev
-            if [ -d dist ]; then mv dist dist.prev; fi
-            mv dist.new dist
-            echo "✅ Frontend built and swapped in"
-
-            # Restart backend with PM2
-            pm2 restart salespro-api --update-env || (cd server && pm2 start src/index.js --name "salespro-api")
-            
-            # Reload Nginx
-            sudo systemctl reload nginx || sudo nginx -s reload
-            
-            echo "✅ Deployment finished successfully!"
+            # Build, restart, health check; rolls back to PREV_SHA if the API does not come up healthy.
+            DEPLOY_PREV_SHA="$PREV_SHA" bash scripts/deploy-server.sh

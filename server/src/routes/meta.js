@@ -4,6 +4,7 @@ import { requireAuth, isPlatformRole } from '../middleware/auth.js';
 import { suppliedSecret } from '../utils/secrets.js';
 import { isAllowedBspEndpoint, sendMetaCloudMessage, sendWatiMessage } from '../services/whatsappService.js';
 import { hydrateTenantRow } from '../services/tenantSettingsService.js';
+import { graphFetch } from '../utils/graph.js';
 
 const router = Router();
 
@@ -52,8 +53,11 @@ router.post('/exchange-code', requireAuth, async (req, res) => {
     }
 
     // 1. Exchange code for user access token
-    const tokenUrl = `https://graph.facebook.com/v19.0/oauth/access_token?client_id=${appId}&client_secret=${appSecret}&redirect_uri=${encodeURIComponent(redirectUri)}&code=${code}`;
-    const tokenRes = await fetch(tokenUrl);
+    // POST body, not query string: the app secret must never appear in a URL.
+    const tokenRes = await fetch('https://graph.facebook.com/v19.0/oauth/access_token', {
+      method: 'POST',
+      body: new URLSearchParams({ client_id: appId, client_secret: appSecret, redirect_uri: redirectUri || '', code: String(code) }),
+    });
     const tokenData = await tokenRes.json();
 
     if (!tokenRes.ok || tokenData.error) {
@@ -66,10 +70,10 @@ router.post('/exchange-code', requireAuth, async (req, res) => {
 
     // 2. Fetch all pages the user manages (handling pagination up to 100+ pages)
     let allPages = [];
-    let pagesUrl = `https://graph.facebook.com/v19.0/me/accounts?access_token=${userAccessToken}&fields=id,name,access_token,tasks&limit=100`;
+    let pagesUrl = 'https://graph.facebook.com/v19.0/me/accounts?fields=id,name,access_token,tasks&limit=100';
 
     while (pagesUrl) {
-      const pagesRes = await fetch(pagesUrl);
+      const pagesRes = await graphFetch(pagesUrl, userAccessToken);
       const pagesData = await pagesRes.json();
 
       if (!pagesRes.ok || pagesData.error) {
@@ -107,8 +111,8 @@ router.post('/verify-page-token', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Page ID and Page Access Token are required' });
     }
 
-    const checkUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(pageId)}?fields=id,name,category&access_token=${encodeURIComponent(pageAccessToken)}`;
-    const checkRes = await fetch(checkUrl);
+    const checkUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(pageId)}?fields=id,name,category`;
+    const checkRes = await graphFetch(checkUrl, pageAccessToken);
     const checkData = await checkRes.json();
 
     if (!checkRes.ok || checkData.error) {
@@ -120,8 +124,8 @@ router.post('/verify-page-token', requireAuth, async (req, res) => {
     // Auto-subscribe to leadgen webhooks
     let subscribed = false;
     try {
-      const subUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=leadgen&access_token=${encodeURIComponent(pageAccessToken)}`;
-      const subRes = await fetch(subUrl, { method: 'POST' });
+      const subUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=leadgen`;
+      const subRes = await graphFetch(subUrl, pageAccessToken, { method: 'POST' });
       const subData = await subRes.json();
       subscribed = subRes.ok && (subData.success === true || (Array.isArray(subData.data) && subData.data.length > 0));
     } catch {
@@ -153,8 +157,8 @@ router.post('/subscribe-page', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Page ID and Access Token are required' });
     }
 
-    const subUrl = `https://graph.facebook.com/v19.0/${pageId}/subscribed_apps?subscribed_fields=leadgen&access_token=${pageAccessToken}`;
-    const subRes = await fetch(subUrl, { method: 'POST' });
+    const subUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=leadgen`;
+    const subRes = await graphFetch(subUrl, pageAccessToken, { method: 'POST' });
     const subData = await subRes.json();
 
     if (!subRes.ok || subData.error) {
