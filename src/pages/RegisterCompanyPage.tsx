@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
-import { useMutation, useAction } from "../lib/reactive";
+import { useMutation } from '../lib/reactive';
 import { api } from '../lib/api-endpoints';
 import { useAuth } from '../contexts/AuthContext';
 import { authService, whatsappHubService } from '../lib/services';
@@ -8,22 +8,21 @@ import {
   ArrowRight,
   ArrowLeft,
   Loader2,
-  Mail,
-  Lock,
-  Building2,
-  User,
-  Phone,
-  Tag,
+  Check,
   CheckCircle2,
   AlertCircle,
   Eye,
   EyeOff,
   ShieldCheck,
-  RefreshCw,
+  CreditCard,
+  Zap,
+  Mail,
   MessageSquare,
+  RefreshCw,
 } from 'lucide-react';
 import { SEOHead } from '../components/seo/SEOHead';
 import { recordLeadFormConsent } from '../lib/consentManager';
+import '../styles/register.css';
 
 export function RegisterCompanyPage() {
   const navigate = useNavigate();
@@ -37,8 +36,6 @@ export function RegisterCompanyPage() {
   const [resendTimerEmail, setResendTimerEmail] = useState(0);
   const [isResendingWa, setIsResendingWa] = useState(false);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const registerTenantMutation = useMutation(api.tenants.register);
 
@@ -53,7 +50,7 @@ export function RegisterCompanyPage() {
     phone: '',
     password: '',
     confirmPassword: '',
-    referralCode: searchParams.get('ref') || ''
+    referralCode: searchParams.get('ref') || '',
   });
 
   const [verificationStep, setVerificationStep] = useState(false);
@@ -69,10 +66,13 @@ export function RegisterCompanyPage() {
       setIsAlreadyRegistered(false);
       setError(null);
     }
-    setFormData(prev => ({
+    setFormData((prev) => ({
       ...prev,
       [name]: value,
-      companySlug: name === 'companyName' ? value.toLowerCase().replace(/[^a-z0-9]/g, '-') : prev.companySlug
+      companySlug:
+        name === 'companyName'
+          ? value.toLowerCase().replace(/[^a-z0-9]/g, '-')
+          : prev.companySlug,
     }));
   };
 
@@ -129,7 +129,7 @@ export function RegisterCompanyPage() {
       await authService.sendRegistrationOtp({
         email: formData.email.trim(),
         name: formData.fullName.trim(),
-        otp: newEmailOtp
+        otp: newEmailOtp,
       });
 
       setSuccess(`A fresh Email verification code was sent to ${formData.email}.`);
@@ -144,23 +144,23 @@ export function RegisterCompanyPage() {
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData.password !== formData.confirmPassword) {
-      setError("Passwords do not match");
+      setError('Passwords do not match');
       return;
     }
 
     if (formData.password.length < 6) {
-      setError("Password must be at least 6 characters");
+      setError('Password must be at least 6 characters');
       return;
     }
 
     const cleanPhone = formData.phone.replace(/\D/g, '');
     if (!cleanPhone || cleanPhone.length < 10) {
-      setError("Please enter a valid 10-digit mobile number with WhatsApp.");
+      setError('Please enter a valid 10-digit mobile number with WhatsApp.');
       return;
     }
 
     if (!agreedConsent) {
-      setError("Please check the consent box to agree to DPDP Act privacy terms and communications.");
+      setError('Please check the consent box to agree to DPDP Act privacy terms and communications.');
       return;
     }
 
@@ -170,16 +170,14 @@ export function RegisterCompanyPage() {
     setIsAlreadyRegistered(false);
 
     try {
-      // 1. Check if email is already registered in the database
       const checkResult = await authService.checkEmail(formData.email.trim());
       if (checkResult?.exists) {
         setIsAlreadyRegistered(true);
-        setError("This email is already registered in our system. Please sign in to your existing account.");
+        setError('This email is already registered in our system. Please sign in to your existing account.');
         setLoading(false);
         return;
       }
 
-      // 2. Generate two completely separate, unique 6-digit OTPs
       const newEmailOtp = Math.floor(100000 + Math.random() * 900000).toString();
       let newWaOtp = Math.floor(100000 + Math.random() * 900000).toString();
       while (newWaOtp === newEmailOtp) {
@@ -189,27 +187,30 @@ export function RegisterCompanyPage() {
       setGeneratedEmailOtp(newEmailOtp);
       setGeneratedWhatsappOtp(newWaOtp);
 
-      // A. Dispatch WhatsApp OTP to user's mobile number (MANDATORY)
       const waRes = await whatsappHubService.sendOtp(cleanPhone, 'signup_verification', newWaOtp);
       if (!waRes?.success) {
-        throw new Error(waRes?.error || 'Unable to deliver WhatsApp verification code to this mobile number. Please ensure the number is registered on WhatsApp.');
+        throw new Error(
+          waRes?.error ||
+            'Unable to deliver WhatsApp verification code to this mobile number. Please ensure the number is registered on WhatsApp.'
+        );
       }
 
-      // B. Dispatch Email OTP to user's email address (MANDATORY)
       await authService.sendRegistrationOtp({
         email: formData.email.trim(),
         name: formData.fullName.trim(),
-        otp: newEmailOtp
+        otp: newEmailOtp,
       });
 
       setVerificationStep(true);
       setResendTimerWa(30);
       setResendTimerEmail(30);
-      setSuccess(`Two separate verification codes have been sent: one to your WhatsApp (${formData.phone}) and another to your Email (${formData.email}). Both are required to verify your identity.`);
+      setSuccess(
+        `Two separate verification codes have been sent: one to WhatsApp (${formData.phone}) and another to Email (${formData.email}). Both are required.`
+      );
     } catch (err: any) {
       if (err?.status === 409 || err?.message?.toLowerCase().includes('already registered')) {
         setIsAlreadyRegistered(true);
-        setError("This email is already registered. Please sign in instead.");
+        setError('This email is already registered. Please sign in instead.');
       } else {
         setError(err instanceof Error ? err.message : 'Failed to send verification codes. Please check your details.');
       }
@@ -230,7 +231,7 @@ export function RegisterCompanyPage() {
     const isEmailCorrect = cleanEmailInput === generatedEmailOtp?.trim();
 
     if (!isWaCorrect && !isEmailCorrect) {
-      setError("Both WhatsApp and Email verification codes are incorrect. Please check the codes sent to your phone and email.");
+      setError('Both WhatsApp and Email verification codes are incorrect. Please check the codes sent to your phone and email.');
       setLoading(false);
       return;
     }
@@ -248,7 +249,6 @@ export function RegisterCompanyPage() {
     }
 
     try {
-      // Create Tenant and Profile in the backend
       await registerTenantMutation({
         company_name: formData.companyName,
         company_slug: formData.companySlug,
@@ -260,10 +260,8 @@ export function RegisterCompanyPage() {
         password: formData.password,
       });
 
-      // Sign In locally
       await signIn(formData.email, formData.password);
 
-      // DPDP Act, 2023: Record immutable consent proof for registered tenant
       recordLeadFormConsent({
         identifier: formData.phone,
         name: formData.fullName,
@@ -285,6 +283,17 @@ export function RegisterCompanyPage() {
     }
   };
 
+  const isPaidPlan = !!(planName && planName !== 'Free' && planName !== 'Free Forever' && planAmount && parseInt(planAmount) > 0);
+  const passwordMismatch =
+    formData.confirmPassword.length > 0 && formData.password !== formData.confirmPassword;
+  const refFromLink = !!searchParams.get('ref');
+
+  // Hide the browser's page scrollbar only while /register is mounted.
+  useEffect(() => {
+    document.documentElement.classList.add('rr-page');
+    return () => document.documentElement.classList.remove('rr-page');
+  }, []);
+
   return (
     <>
       <SEOHead
@@ -293,510 +302,497 @@ export function RegisterCompanyPage() {
         canonicalUrl="https://realsalepro.com/register"
         noindex={true}
       />
-      <div className="min-h-screen bg-[#04120c] text-[#f4faf6] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden selection:bg-emerald-500/30 selection:text-white">
-        
-        {/* Subtle Ambient Background Glow matching Landing Page */}
-        <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
-          <div className="absolute top-[-20%] left-1/2 -translate-x-1/2 w-[800px] h-[500px] bg-emerald-500/10 blur-[130px] rounded-full" />
-          <div className="absolute bottom-[-10%] right-[-10%] w-[600px] h-[400px] bg-emerald-600/5 blur-[120px] rounded-full" />
-          <div
-            className="absolute inset-0 opacity-[0.035]"
-            style={{
-              backgroundImage: `radial-gradient(rgba(255, 255, 255, 0.4) 1px, transparent 1px)`,
-              backgroundSize: '24px 24px',
-            }}
-          />
+      <div className="rr">
+        <div className="rr__bg" aria-hidden="true">
+          <div className="rr__grid" />
+          <div className="rr__glow rr__glow--a" />
+          <div className="rr__glow rr__glow--b" />
+          <div className="rr__ring" />
+          <div className="rr__noise" />
         </div>
 
-        {/* Back to Home Link */}
-        <div className="absolute top-6 left-6 z-20">
-          <Link
-            to="/"
-            className="group inline-flex items-center gap-2 text-slate-400 hover:text-emerald-300 text-sm font-medium transition-colors"
-          >
-            <ArrowLeft className="h-4 w-4 group-hover:-translate-x-1 transition-transform" />
-            <span>Back to Home</span>
-          </Link>
-        </div>
-
-        {/* Header Branding */}
-        <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10 text-center">
-          <Link to="/" className="inline-block">
-            <img
-              src="/assets/img/logo-light.png"
-              alt="RealSalePro"
-              className="h-9 w-auto mx-auto object-contain"
-            />
-          </Link>
-
-          <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-semibold tracking-wide">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{verificationStep ? 'Dual Identity Verification' : '100% Free Forever • No Card Needed'}</span>
+        {/* ---------- Left: story ---------- */}
+        <aside className="rr__story">
+          <div className="rr__top">
+            <Link to="/" className="rr__brand" aria-label="RealSalePro home">
+              <img src="/assets/img/logo-light.png" alt="RealSalePro" width={176} height={34} />
+            </Link>
+            <Link to="/" className="rr__back">
+              <ArrowLeft aria-hidden="true" />
+              <span>Back to home</span>
+            </Link>
           </div>
 
-          <h1 className="mt-3 text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            {verificationStep ? 'Verify WhatsApp & Email' : 'Create Your Free Workspace'}
-          </h1>
-          <p className="mt-2 text-sm text-slate-300">
-            {verificationStep
-              ? 'Enter the two separate 6-digit verification codes sent to your WhatsApp and Email.'
-              : 'Turn real estate enquiries into bookings from one calm tab.'}
-          </p>
-        </div>
+          <div className="rr__copy">
+            <p className="rr__eyebrow">
+              <span className="rr__dot" />
+              100% free real-estate CRM
+              <span className="rr__new">No card, ever</span>
+            </p>
+            <h1 className="rr__title">
+              Turn every enquiry into a <em>booking</em>.
+            </h1>
+            <p className="rr__lede">
+              Set up your workspace in under two minutes. Pull leads from Meta, Google,
+              Magicbricks and WhatsApp into one calm pipeline. Free up to <strong>1,000 leads</strong>.
+            </p>
 
-        {/* Form Card Container */}
-        <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-lg relative z-10">
-          <div className="bg-[#071d14]/95 backdrop-blur-xl border border-emerald-500/20 shadow-2xl shadow-black/60 rounded-2xl p-6 sm:p-10">
+            <ul className="rr__perks">
+              {[
+                'Auto-sync Meta, Google Ads, 99acres & WhatsApp leads',
+                'Site visits, inventory & incentives in one tab',
+                'Up to 5 users free. Upgrade only when you grow',
+                'Free onboarding & Excel data migration',
+              ].map((perk) => (
+                <li key={perk}>
+                  <span className="rr__tick"><Check aria-hidden="true" /></span>
+                  {perk}
+                </li>
+              ))}
+            </ul>
+
+            <ul className="rr__facts">
+              <li><b>₹0</b><span>Free forever plan</span></li>
+              <li><b>1,000</b><span>Lead capacity</span></li>
+              <li><b>4.8<i>★</i></b><span>1,056 reviews</span></li>
+            </ul>
+          </div>
+
+          <div className="rr__proof rr__proof--story">
+            <span className="rr__avatars" aria-hidden="true">
+              <i style={{ '--av': 'linear-gradient(135deg,#34d399,#059669)' } as React.CSSProperties}>RS</i>
+              <i style={{ '--av': 'linear-gradient(135deg,#f0c987,#c98b3c)' } as React.CSSProperties}>AK</i>
+              <i style={{ '--av': 'linear-gradient(135deg,#8fb7ff,#3f6fd8)' } as React.CSSProperties}>NP</i>
+              <i style={{ '--av': 'linear-gradient(135deg,#c0f08a,#79b131)' } as React.CSSProperties}>VJ</i>
+            </span>
+            <p>Trusted by <strong>10,000+ users</strong> and 50+ developer teams across India.</p>
+          </div>
+        </aside>
+
+        {/* ---------- Right: form ---------- */}
+        <main className="rr__panel">
+          <div className="rr__card">
+            <div className="rr__steps" aria-label="Signup progress">
+              <span className={`rr__step ${verificationStep ? 'is-done' : 'is-active'}`}>
+                <b>{verificationStep ? <Check aria-hidden="true" /> : '1'}</b>
+                <span>Your details</span>
+              </span>
+              <span className="rr__stepline" />
+              <span className={`rr__step ${verificationStep ? 'is-active' : ''}`}>
+                <b>2</b>
+                <span>Verify</span>
+              </span>
+            </div>
+
+            <h2 className="rr__heading">
+              {verificationStep ? 'Verify WhatsApp & Email' : 'Create your free account'}
+            </h2>
+            <p className="rr__sub">
+              {verificationStep ? (
+                <>
+                  Enter the two separate codes sent to <strong>{formData.phone}</strong> and{' '}
+                  <strong>{formData.email}</strong>.
+                </>
+              ) : (
+                'Start managing your real estate leads today.'
+              )}
+            </p>
+
+            {isPaidPlan && (
+              <div className="rr__plan">
+                <span>Selected plan: <b>{planName}</b></span>
+                <span>₹{Number(planAmount).toLocaleString('en-IN')}</span>
+              </div>
+            )}
 
             {!verificationStep ? (
-              /* Step 1: Registration Form */
-              <form className="space-y-5" onSubmit={handleSignup}>
-                
-                {/* Company Name */}
-                <div>
-                  <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                    Agency / Company Name <span className="text-emerald-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Building2 className="h-4 w-4" />
-                    </div>
+              /* Step 1: Registration form */
+              <form className="rr__form" onSubmit={handleSignup}>
+                <div className="rr__row">
+                  <Field label="Company name" htmlFor="rr-company">
                     <input
+                      id="rr-company"
+                      className="rr__input"
                       name="companyName"
                       value={formData.companyName}
                       onChange={handleInputChange}
                       required
-                      placeholder="e.g. Apex Realty & Infra"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
+                      autoComplete="organization"
+                      placeholder="Acme Realty"
                     />
-                  </div>
-                </div>
-
-                {/* Full Name */}
-                <div>
-                  <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                    Your Full Name <span className="text-emerald-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <User className="h-4 w-4" />
-                    </div>
+                  </Field>
+                  <Field label="Your name" htmlFor="rr-name">
                     <input
+                      id="rr-name"
+                      className="rr__input"
                       name="fullName"
                       value={formData.fullName}
                       onChange={handleInputChange}
                       required
-                      placeholder="e.g. Rahul Sharma"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
+                      autoComplete="name"
+                      placeholder="Rahul Sharma"
                     />
-                  </div>
+                  </Field>
                 </div>
 
-                {/* Email Address */}
-                <div>
-                  <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                    Official Email Address <span className="text-emerald-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Mail className="h-4 w-4" />
-                    </div>
+                <div className="rr__row">
+                  <Field label="Work email" htmlFor="rr-email">
                     <input
+                      id="rr-email"
+                      className="rr__input"
                       name="email"
                       type="email"
                       value={formData.email}
                       onChange={handleInputChange}
                       required
-                      placeholder="rahul@example.com"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
+                      autoComplete="email"
+                      placeholder="rahul@company.com"
                     />
-                  </div>
-                </div>
-
-                {/* Phone Number */}
-                <div>
-                  <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                    Phone / Mobile Number <span className="text-emerald-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Phone className="h-4 w-4" />
-                    </div>
+                  </Field>
+                  <Field label="Phone (WhatsApp)" htmlFor="rr-phone">
                     <input
+                      id="rr-phone"
+                      className="rr__input"
                       name="phone"
                       type="tel"
                       value={formData.phone}
                       onChange={handleInputChange}
                       required
+                      autoComplete="tel"
                       placeholder="+91 98765 43210"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
                     />
-                  </div>
+                  </Field>
                 </div>
 
-                {/* Password & Confirm Password in 2 Columns */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                      Password <span className="text-emerald-400">*</span>
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                        <Lock className="h-4 w-4" />
-                      </div>
-                      <input
-                        name="password"
-                        type={showPassword ? 'text' : 'password'}
-                        value={formData.password}
-                        onChange={handleInputChange}
-                        required
-                        placeholder="••••••••"
-                        className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                      Confirm Password <span className="text-emerald-400">*</span>
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                        <Lock className="h-4 w-4" />
-                      </div>
-                      <input
-                        name="confirmPassword"
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        value={formData.confirmPassword}
-                        onChange={handleInputChange}
-                        required
-                        placeholder="••••••••"
-                        className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white"
-                      >
-                        {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Referral Code (Optional) */}
-                <div>
-                  <label className="block text-xs font-semibold text-emerald-100 uppercase tracking-wider mb-1.5">
-                    Referral Code (Optional)
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Tag className="h-4 w-4" />
-                    </div>
-                    <input
-                      name="referralCode"
-                      value={formData.referralCode}
+                <div className="rr__row">
+                  <Field label="Password" htmlFor="rr-password">
+                    <PasswordInput
+                      id="rr-password"
+                      name="password"
+                      value={formData.password}
                       onChange={handleInputChange}
-                      placeholder="Enter code if you have one"
-                      disabled={!!searchParams.get('ref')}
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#0a2318] border border-emerald-500/30 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 text-sm transition-all disabled:opacity-60"
+                      autoComplete="new-password"
                     />
-                  </div>
-                  {searchParams.get('ref') && (
-                    <p className="text-xs text-emerald-400 mt-1">Referral code applied from invite link</p>
-                  )}
+                  </Field>
+                  <Field
+                    label="Confirm password"
+                    htmlFor="rr-confirm"
+                    hint={passwordMismatch ? "Passwords don't match yet" : undefined}
+                    warn
+                  >
+                    <PasswordInput
+                      id="rr-confirm"
+                      name="confirmPassword"
+                      value={formData.confirmPassword}
+                      onChange={handleInputChange}
+                      autoComplete="new-password"
+                    />
+                  </Field>
                 </div>
 
-                {/* Duplicate Email Warning Banner with Sign In Action */}
-                {isAlreadyRegistered && (
-                  <div className="bg-emerald-500/10 border-2 border-emerald-500/40 rounded-xl p-4 text-center space-y-3 animate-fadeIn">
-                    <div className="flex items-center justify-center gap-2 text-emerald-300 font-bold text-sm">
-                      <AlertCircle className="w-5 h-5 text-emerald-400" />
-                      Email Already Registered
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      An account for <strong className="text-white">{formData.email}</strong> is already registered in RealSalePro.
-                    </p>
-                    <div>
-                      <Link
-                        to={`/login?email=${encodeURIComponent(formData.email)}`}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#10b981] text-[#04120c] font-bold text-sm hover:bg-[#059669] transition-all shadow-lg shadow-emerald-500/20"
-                      >
-                        Sign In to Your Workspace <ArrowRight className="w-4 h-4" />
-                      </Link>
-                    </div>
-                  </div>
-                )}
-
-                {/* General Error Banner */}
-                {error && !isAlreadyRegistered && (
-                  <div className="bg-red-500/15 border border-red-500/40 text-red-300 p-3.5 rounded-xl text-sm flex items-center gap-2 text-center justify-center">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-                    <span>{error}</span>
-                  </div>
-                )}
+                <Field
+                  label={<>Referral code <small>(optional)</small></>}
+                  htmlFor="rr-ref"
+                  hint={refFromLink ? 'Referral code applied from link' : undefined}
+                >
+                  <input
+                    id="rr-ref"
+                    className="rr__input"
+                    name="referralCode"
+                    value={formData.referralCode}
+                    onChange={handleInputChange}
+                    disabled={refFromLink}
+                    placeholder="Enter code if you have one"
+                  />
+                </Field>
 
                 {/* DPDP Act 2023 Statutory Consent Checkbox */}
-                <div className="p-3 bg-[#0a2318]/80 border border-emerald-500/20 rounded-xl space-y-2">
-                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      id="dpdp-reg-consent"
-                      type="checkbox"
-                      checked={agreedConsent}
-                      onChange={(e) => setAgreedConsent(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-emerald-500/40 bg-[#071d14] text-emerald-500 focus:ring-emerald-400 focus:ring-offset-0 cursor-pointer shrink-0"
-                    />
-                    <span className="text-xs text-slate-300 leading-snug">
-                      I consent to the processing of my contact & company data under the{' '}
-                      <strong className="text-emerald-300">DPDP Act, 2023</strong>, and agree to receiving account updates,
-                      CRM alerts, and communications via WhatsApp, SMS, and Email from RealSalePro.
-                    </span>
-                  </label>
-                </div>
+                <label
+                  htmlFor="dpdp-reg-consent"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '12px',
+                    border: '1px solid rgba(94, 242, 176, 0.2)',
+                    background: 'rgba(3, 13, 8, 0.45)',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    lineHeight: 1.45,
+                    color: 'var(--muted)',
+                  }}
+                >
+                  <input
+                    id="dpdp-reg-consent"
+                    type="checkbox"
+                    checked={agreedConsent}
+                    onChange={(e) => setAgreedConsent(e.target.checked)}
+                    style={{ marginTop: '2px', accentColor: '#10b981', width: '15px', height: '15px', flexShrink: 0 }}
+                  />
+                  <span>
+                    I consent to the processing of my contact & company data under the{' '}
+                    <strong style={{ color: 'var(--mint-bright)' }}>DPDP Act, 2023</strong>, and agree to receiving
+                    account updates, CRM alerts, and communications via WhatsApp, SMS, and Email from RealSalePro.
+                  </span>
+                </label>
 
-                {/* Primary Action Button (Continue) - High Contrast & Glowing */}
-                <div className="pt-2">
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full flex items-center justify-center py-3.5 px-4 rounded-xl font-bold text-[#04120c] bg-[#10b981] hover:bg-[#059669] active:scale-[0.99] transition-all shadow-lg shadow-emerald-500/25 text-sm tracking-wide disabled:opacity-60 cursor-pointer"
-                  >
-                    {loading ? (
-                      <>
-                        <Loader2 className="animate-spin -ml-1 mr-2 h-4 w-4 text-[#04120c]" />
-                        Sending Verification Code...
-                      </>
-                    ) : (
-                      <>
-                        Continue
-                        <ArrowRight className="ml-2 h-4 w-4 text-[#04120c]" />
-                      </>
-                    )}
-                  </button>
-
-                  <p className="text-[11px] text-slate-400 text-center leading-relaxed px-2">
-                    By registering, you agree to RealSalePro's{' '}
-                    <Link to="/terms" target="_blank" className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2">Terms of Service</Link>,{' '}
-                    <Link to="/terms#dpa" target="_blank" className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2">Data Processing Agreement (DPA)</Link>, and{' '}
-                    <Link to="/privacy" target="_blank" className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2">Privacy Policy</Link>.
-                  </p>
-                </div>
-              </form>
-            ) : (
-              /* Step 2: Dual OTP Verification Form */
-              <form className="space-y-5" onSubmit={verifyOtpAndRegister}>
-                
-                {/* Security Requirement Banner */}
-                <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 text-xs text-emerald-200/90 leading-relaxed flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-semibold text-emerald-300">Mandatory Dual Verification:</span> To keep workspaces secure and eliminate fake numbers, both your WhatsApp and Email must be verified with their independent 6-digit codes.
-                  </div>
-                </div>
-
-                {/* WhatsApp Verification Card */}
-                <div className="p-4 rounded-xl bg-[#061810] border border-emerald-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-500/20 flex items-center justify-center">
-                        <MessageSquare className="w-4 h-4 text-emerald-400" />
-                      </div>
-                      <div>
-                        <div className="text-xs font-semibold text-emerald-100 flex items-center gap-1.5">
-                          WhatsApp Verification Code
-                          {whatsappOtp.trim().length === 6 && whatsappOtp.trim() === generatedWhatsappOtp && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 font-bold bg-emerald-500/20 px-1.5 py-0.5 rounded-full">
-                              <CheckCircle2 className="w-3 h-3" /> Matched
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Sent to <span className="text-white font-mono">{formData.phone}</span>
-                        </div>
-                      </div>
+                {isAlreadyRegistered && (
+                  <div className="rr__alert rr__alert--error" role="alert" style={{ flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <AlertCircle aria-hidden="true" />
+                      <span>
+                        An account with <strong>{formData.email}</strong> already exists. Please sign in instead.
+                      </span>
                     </div>
-
-                    {/* Resend WhatsApp Code */}
-                    <div className="text-right">
-                      {resendTimerWa > 0 ? (
-                        <span className="text-[11px] text-slate-400 font-mono">
-                          Resend in <strong className="text-emerald-400">{resendTimerWa}s</strong>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleResendWhatsapp}
-                          disabled={isResendingWa}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {isResendingWa ? (
-                            <>
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                              Sending...
-                            </>
-                          ) : (
-                            'Resend Code'
-                          )}
-                        </button>
-                      )}
-                    </div>
+                    <Link to="/login" className="rr__link">
+                      Sign in to your workspace →
+                    </Link>
                   </div>
+                )}
 
-                  <div className="flex justify-center pt-1">
-                    <input
-                      name="whatsappOtp"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      value={whatsappOtp}
-                      onChange={(e) => setWhatsappOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      required
-                      placeholder="••••••"
-                      className="w-full text-center text-2xl font-mono font-bold tracking-[0.4em] py-2.5 px-4 rounded-xl bg-[#0a2318] border-2 border-emerald-500/40 text-white placeholder-emerald-900/60 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 transition-all shadow-inner"
-                      maxLength={6}
-                      autoFocus
-                    />
-                  </div>
-                </div>
-
-                {/* Email Verification Card */}
-                <div className="p-4 rounded-xl bg-[#061810] border border-emerald-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-500/20 flex items-center justify-center">
-                        <Mail className="w-4 h-4 text-emerald-400" />
-                      </div>
-                      <div>
-                        <div className="text-xs font-semibold text-emerald-100 flex items-center gap-1.5">
-                          Email Verification Code
-                          {emailOtp.trim().length === 6 && emailOtp.trim() === generatedEmailOtp && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 font-bold bg-emerald-500/20 px-1.5 py-0.5 rounded-full">
-                              <CheckCircle2 className="w-3 h-3" /> Matched
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate max-w-[200px] sm:max-w-[240px]">
-                          Sent to <span className="text-white font-mono">{formData.email}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Resend Email Code */}
-                    <div className="text-right">
-                      {resendTimerEmail > 0 ? (
-                        <span className="text-[11px] text-slate-400 font-mono">
-                          Resend in <strong className="text-emerald-400">{resendTimerEmail}s</strong>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleResendEmail}
-                          disabled={isResendingEmail}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {isResendingEmail ? (
-                            <>
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                              Sending...
-                            </>
-                          ) : (
-                            'Resend Code'
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex justify-center pt-1">
-                    <input
-                      name="emailOtp"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      value={emailOtp}
-                      onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      required
-                      placeholder="••••••"
-                      className="w-full text-center text-2xl font-mono font-bold tracking-[0.4em] py-2.5 px-4 rounded-xl bg-[#0a2318] border-2 border-emerald-500/40 text-white placeholder-emerald-900/60 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 transition-all shadow-inner"
-                      maxLength={6}
-                    />
-                  </div>
-                </div>
-
-                {/* Alerts */}
-                {error && (
-                  <div className="bg-red-500/15 border border-red-500/40 text-red-300 p-3.5 rounded-xl text-xs text-center flex items-center justify-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                {error && !isAlreadyRegistered && (
+                  <div className="rr__alert rr__alert--error" role="alert">
+                    <AlertCircle aria-hidden="true" />
                     <span>{error}</span>
                   </div>
                 )}
 
+                <button type="submit" className="rr__btn" disabled={loading}>
+                  {loading ? (
+                    <>
+                      <Loader2 className="rr__spin" aria-hidden="true" />
+                      Sending verification codes…
+                    </>
+                  ) : (
+                    <>
+                      Create free account
+                      <ArrowRight aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+
+                <p className="rr__fine">
+                  By continuing you agree to our <Link to="/terms">Terms</Link> and{' '}
+                  <Link to="/privacy">Privacy Policy</Link>.
+                </p>
+              </form>
+            ) : (
+              /* Step 2: Dual WhatsApp & Email OTP Verification */
+              <form className="rr__form" onSubmit={verifyOtpAndRegister}>
+                {/* WhatsApp OTP Box */}
+                <div
+                  style={{
+                    padding: '14px',
+                    borderRadius: '14px',
+                    border: '1px solid rgba(94, 242, 176, 0.24)',
+                    background: 'rgba(3, 13, 8, 0.5)',
+                    display: 'grid',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <MessageSquare size={15} style={{ color: 'var(--mint-bright)' }} aria-hidden="true" />
+                      <span className="rr__label">
+                        WhatsApp code <small>({formData.phone})</small>
+                      </span>
+                      {whatsappOtp.trim().length === 6 && whatsappOtp.trim() === generatedWhatsappOtp && (
+                        <CheckCircle2 size={14} style={{ color: 'var(--mint-bright)' }} aria-label="Matched" />
+                      )}
+                    </div>
+                    {resendTimerWa > 0 ? (
+                      <span className="rr__muted" style={{ fontSize: '11.5px' }}>Resend in <b>{resendTimerWa}s</b></span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleResendWhatsapp}
+                        disabled={isResendingWa}
+                        className="rr__link rr__link--sm"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                      >
+                        {isResendingWa ? <RefreshCw size={12} className="rr__spin" /> : null}
+                        {isResendingWa ? 'Sending…' : 'Resend'}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="rr-wa-otp"
+                    className="rr__input rr__otp"
+                    name="whatsappOtp"
+                    value={whatsappOtp}
+                    onChange={(e) => setWhatsappOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="••••••"
+                    maxLength={6}
+                    autoFocus
+                  />
+                </div>
+
+                {/* Email OTP Box */}
+                <div
+                  style={{
+                    padding: '14px',
+                    borderRadius: '14px',
+                    border: '1px solid rgba(94, 242, 176, 0.24)',
+                    background: 'rgba(3, 13, 8, 0.5)',
+                    display: 'grid',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                      <Mail size={15} style={{ color: 'var(--mint-bright)', flexShrink: 0 }} aria-hidden="true" />
+                      <span className="rr__label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        Email code <small>({formData.email})</small>
+                      </span>
+                      {emailOtp.trim().length === 6 && emailOtp.trim() === generatedEmailOtp && (
+                        <CheckCircle2 size={14} style={{ color: 'var(--mint-bright)', flexShrink: 0 }} aria-label="Matched" />
+                      )}
+                    </div>
+                    {resendTimerEmail > 0 ? (
+                      <span className="rr__muted" style={{ fontSize: '11.5px', flexShrink: 0 }}>Resend in <b>{resendTimerEmail}s</b></span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleResendEmail}
+                        disabled={isResendingEmail}
+                        className="rr__link rr__link--sm"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                      >
+                        {isResendingEmail ? <RefreshCw size={12} className="rr__spin" /> : null}
+                        {isResendingEmail ? 'Sending…' : 'Resend'}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="rr-email-otp"
+                    className="rr__input rr__otp"
+                    name="emailOtp"
+                    value={emailOtp}
+                    onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="••••••"
+                    maxLength={6}
+                  />
+                </div>
+
+                {error && (
+                  <div className="rr__alert rr__alert--error" role="alert">
+                    <AlertCircle aria-hidden="true" />
+                    <span>{error}</span>
+                  </div>
+                )}
                 {success && (
-                  <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 p-3.5 rounded-xl text-xs text-center flex items-center justify-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <div className="rr__alert rr__alert--ok" role="status">
+                    <CheckCircle2 aria-hidden="true" />
                     <span>{success}</span>
                   </div>
                 )}
 
-                {/* Primary Dual Verification Button */}
-                <div className="space-y-4 pt-2">
-                  <button
-                    type="submit"
-                    disabled={loading || whatsappOtp.trim().length < 6 || emailOtp.trim().length < 6}
-                    className="w-full flex items-center justify-center py-3.5 px-4 rounded-xl font-bold text-[#04120c] bg-[#10b981] hover:bg-[#059669] active:scale-[0.99] transition-all shadow-lg shadow-emerald-500/25 text-sm tracking-wide disabled:opacity-50 cursor-pointer"
-                  >
-                    {loading ? (
-                      <>
-                        <Loader2 className="animate-spin -ml-1 mr-2 h-4 w-4 text-[#04120c]" />
-                        Verifying & Creating Workspace...
-                      </>
-                    ) : (
-                      'Verify Both Codes & Create Account'
-                    )}
-                  </button>
+                <button
+                  type="submit"
+                  className="rr__btn"
+                  disabled={loading || whatsappOtp.trim().length < 6 || emailOtp.trim().length < 6}
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="rr__spin" aria-hidden="true" />
+                      Verifying & creating account…
+                    </>
+                  ) : (
+                    <>
+                      Verify both codes & create account
+                      <ArrowRight aria-hidden="true" />
+                    </>
+                  )}
+                </button>
 
-                  {/* Back to Edit Info */}
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVerificationStep(false);
-                        setError(null);
-                        setSuccess(null);
-                      }}
-                      className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    >
-                      ← Change Phone or Email / Go Back
-                    </button>
-                  </div>
+                <div className="rr__actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerificationStep(false);
+                      setError(null);
+                      setSuccess(null);
+                    }}
+                    className="rr__link"
+                    style={{ color: 'var(--muted)' }}
+                  >
+                    ← Change phone or email / go back
+                  </button>
                 </div>
               </form>
             )}
 
-            {/* Existing Workspace / Sign In Footer */}
-            <div className="mt-8 pt-6 border-t border-emerald-500/15 text-center">
-              <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2">
-                Already have an account?
-              </p>
-              <Link
-                to="/login"
-                className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-400 hover:text-emerald-300 underline underline-offset-4 decoration-emerald-500/40 hover:decoration-emerald-400 transition-all"
-              >
-                Sign in to existing workspace
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
+            <div className="rr__trust">
+              <span><ShieldCheck aria-hidden="true" /> AES-256 encrypted</span>
+              <span><CreditCard aria-hidden="true" /> No credit card</span>
+              <span><Zap aria-hidden="true" /> Live in 2 minutes</span>
             </div>
 
+            <p className="rr__switch">
+              Already have an account?
+              <Link to="/login">Log in</Link>
+            </p>
           </div>
-        </div>
+        </main>
       </div>
     </>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  hint,
+  warn,
+  children,
+}: {
+  label: React.ReactNode;
+  htmlFor: string;
+  hint?: string;
+  warn?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rr__field">
+      <label className="rr__label" htmlFor={htmlFor}>{label}</label>
+      {children}
+      {hint && <span className={`rr__hint ${warn ? 'rr__hint--warn' : ''}`}>{hint}</span>}
+    </div>
+  );
+}
+
+function PasswordInput(props: {
+  id: string;
+  name: string;
+  value: string;
+  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  autoComplete?: string;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="rr__control">
+      <input
+        {...props}
+        className="rr__input rr__input--pw"
+        type={show ? 'text' : 'password'}
+        required
+        placeholder="••••••••"
+      />
+      <button
+        type="button"
+        className="rr__eye"
+        onClick={() => setShow((s) => !s)}
+        aria-label={show ? 'Hide password' : 'Show password'}
+      >
+        {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+      </button>
+    </div>
   );
 }
