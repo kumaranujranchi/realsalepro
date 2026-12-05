@@ -1,5 +1,9 @@
 version: '3.8'
 
+# Secrets come from an untracked .env file next to this file (docker compose reads it automatically):
+#   POSTGRES_PASSWORD=<random>   JWT_SECRET=<openssl rand -hex 32>
+# Compose refuses to start if either is missing.
+
 services:
   # 1. PostgreSQL Database Service
   postgres:
@@ -8,10 +12,11 @@ services:
     restart: always
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: salespro
+    # Only reachable from this machine (and the api container), not from the network.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -33,9 +38,11 @@ services:
       - "5001:5001"
     environment:
       PORT: 5001
-      DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/salespro
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/salespro
       NODE_ENV: production
-      JWT_SECRET: supersecretproductionkey
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

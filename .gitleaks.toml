@@ -1,0 +1,49 @@
+# Secret scanning config (used by .github/workflows/secret-scan.yml and local runs).
+# Starts from gitleaks' default rules and adds the credential formats this project uses that the
+# defaults miss. Never add a real secret value to this file.
+
+title = "RealSalePro gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "deepseek-api-key"
+description = "DeepSeek / OpenAI-style API key"
+regex = '''\bsk-[a-zA-Z0-9]{32,}\b'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "meta-access-token"
+description = "Meta (Facebook / WhatsApp Cloud API) access token"
+regex = '''\bEAA[A-Za-z0-9]{50,}\b'''
+keywords = ["eaa"]
+
+[[rules]]
+id = "razorpay-key-id"
+description = "Razorpay key ID (public, but it usually travels next to the secret)"
+regex = '''\brzp_(?:live|test)_[A-Za-z0-9]{10,}\b'''
+keywords = ["rzp_"]
+
+[[rules]]
+id = "hardcoded-secret-assignment"
+description = "Literal assigned to a secret-looking name (e.g. FACEBOOK_APP_SECRET = '...')"
+regex = '''(?i)\b[A-Z0-9_]*(?:SECRET|API_KEY|ACCESS_TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*[:=]\s*['"]([^'"\s$]{12,})['"]'''
+secretGroup = 1
+keywords = ["secret", "api_key", "access_token", "password", "passwd"]
+# Examples and placeholders, not secrets.
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['''(?i)(your[-_]|example|placeholder|change[-_]?me|changeme|<.*>|\$\{)''']
+
+[[allowlists]]
+description = "Generated, vendored or binary content"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)dist(\.new|\.prev)?/''',
+  '''(^|/)android/app/src/main/assets/''',
+  '''\.(png|jpe?g|gif|webp|ico|woff2?|ttf|eot|jar)$''',
+  # Slide decks embed base64 images that look like tokens.
+  '''^sales-presentation/''',
+]

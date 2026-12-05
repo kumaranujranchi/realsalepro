@@ -44,9 +44,28 @@ jobs:
             set -e
             echo "🚀 Deploying updates to /var/www/salespro..."
             cd /var/www/salespro
+
+            # dist/ is no longer committed; it is built here. Keep a copy of the live build first:
+            # the first deploy after dist/ left Git deletes the tracked copy during the reset.
+            rm -rf /tmp/salespro-dist-live
+            if [ -d dist ]; then cp -a dist /tmp/salespro-dist-live; fi
+
             git fetch origin main
             git reset --hard origin/main
-            
+
+            # Keep serving the previous build while the new one is made.
+            if [ ! -d dist ] && [ -d /tmp/salespro-dist-live ]; then cp -a /tmp/salespro-dist-live dist; fi
+
+            # Build the frontend into a fresh folder, then swap it in. If the build fails, set -e stops
+            # here and the previous dist/ stays live.
+            npm install --no-audit --no-fund
+            rm -rf dist.new
+            NODE_OPTIONS="--max-old-space-size=1536" BUILD_OUT_DIR=dist.new npm run build
+            rm -rf dist.prev
+            if [ -d dist ]; then mv dist dist.prev; fi
+            mv dist.new dist
+            echo "✅ Frontend built and swapped in"
+
             # Restart backend with PM2
             pm2 restart salespro-api --update-env || (cd server && pm2 start src/index.js --name "salespro-api")
             

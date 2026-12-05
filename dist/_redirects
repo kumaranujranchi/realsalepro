@@ -1,3 +1,0 @@
-# Netlify SPA redirect rule (serves clean SPA shell without flashing landing page)
-/*    /app.html   200
-

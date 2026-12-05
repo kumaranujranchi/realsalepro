@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      // Deploys build into a fresh folder and swap it in, so a failed build never empties the live site.
+      outDir: process.env.BUILD_OUT_DIR || 'dist',
       target: 'es2020',
       sourcemap: false,
       chunkSizeWarningLimit: 2000,

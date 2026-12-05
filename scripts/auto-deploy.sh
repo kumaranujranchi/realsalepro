@@ -26,8 +26,17 @@ if [ "$LOCAL" != "$REMOTE" ]; then
   echo "Local:  $LOCAL"
   echo "Remote: $REMOTE"
   
-  # Pull latest code
-  git pull origin main
+  # dist/ is no longer committed. Keep a copy of the live build: the first pull after dist/ left
+  # Git deletes the tracked copy.
+  rm -rf /tmp/salespro-dist-live
+  if [ -d dist ]; then cp -a dist /tmp/salespro-dist-live; fi
+
+  # Move to exactly what is on origin/main. reset (not pull) also copes with rewritten history,
+  # where a pull would try to merge the old and new histories. Local edits on the server are
+  # discarded: the server must only ever run committed code. Untracked files (.env, dist/) stay.
+  git reset --hard origin/main
+
+  if [ ! -d dist ] && [ -d /tmp/salespro-dist-live ]; then cp -a /tmp/salespro-dist-live dist; fi
 
   # If package.json changed or dependencies are missing, install them
   if [ ! -d "node_modules/lenis" ] || git diff --name-only HEAD@{1} HEAD 2>/dev/null | grep -q "package.json"; then
@@ -35,9 +44,19 @@ if [ "$LOCAL" != "$REMOTE" ]; then
     npm install --no-audit || true
   fi
 
-  # Build frontend Vite production bundle so dist/ assets are updated
+  # Build into a fresh folder and swap it in only if the build succeeds, so a failed build never
+  # leaves the site with a half-written or empty dist/.
   echo "🔨 Building frontend assets (Vite)..."
-  NODE_OPTIONS="--max-old-space-size=1536" npm run build || true
+  rm -rf dist.new
+  if NODE_OPTIONS="--max-old-space-size=1536" BUILD_OUT_DIR=dist.new npm run build; then
+    rm -rf dist.prev
+    if [ -d dist ]; then mv dist dist.prev; fi
+    mv dist.new dist
+    echo "✅ Frontend built and swapped in"
+  else
+    echo "❌ Frontend build failed; keeping the previous dist/ live"
+    rm -rf dist.new
+  fi
 
   # Restart Node.js backend with PM2 and reload environment variables
   pm2 restart salespro-api --update-env > /dev/null 2>&1 || true
