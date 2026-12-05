@@ -2,6 +2,7 @@ import { Router } from 'express';
 import Razorpay from 'razorpay';
 import { query } from '../db/index.js';
 import { requireAuth } from '../middleware/auth.js';
+import { readPlatformSecret, storePlatformSecret } from '../services/tenantSettingsService.js';
 
 const router = Router();
 
@@ -29,13 +30,15 @@ export async function getRazorpayCredentials() {
     if (res.rows[0]?.value) {
       const val = typeof res.rows[0].value === 'string' ? JSON.parse(res.rows[0].value) : res.rows[0].value;
       if (val?.key_id) key_id = String(val.key_id).trim();
-      if (val?.key_secret) key_secret = String(val.key_secret).trim();
+      const storedSecret = await readPlatformSecret('razorpay.key_secret', val?.key_secret);
+      if (storedSecret) key_secret = String(storedSecret).trim();
     } else if (key_id && key_secret) {
+      const toStore = await storePlatformSecret('razorpay.key_secret', key_secret, { actor: 'env' });
       await query(`
         INSERT INTO system_settings (key, value, updated_at)
         VALUES ('razorpay_credentials', $1, CURRENT_TIMESTAMP)
         ON CONFLICT (key) DO NOTHING
-      `, [JSON.stringify({ key_id, key_secret })]);
+      `, [JSON.stringify({ key_id, key_secret: toStore })]);
     }
   } catch (e) {
     console.warn('System settings query note:', e.message);
@@ -87,7 +90,10 @@ router.post('/config', requireAuth, async (req, res) => {
       VALUES ('razorpay_credentials', $1, CURRENT_TIMESTAMP)
       ON CONFLICT (key) DO UPDATE
       SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
-    `, [JSON.stringify({ key_id: cleanKeyId, key_secret: cleanKeySecret })]);
+    `, [JSON.stringify({
+      key_id: cleanKeyId,
+      key_secret: await storePlatformSecret('razorpay.key_secret', cleanKeySecret, { actor: req.user?.id }),
+    })]);
 
     process.env.RAZORPAY_KEY_ID = cleanKeyId;
     process.env.RAZORPAY_KEY_SECRET = cleanKeySecret;

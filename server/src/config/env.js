@@ -7,6 +7,8 @@
  * Values are never printed.
  */
 
+import { isVaultEnabled, vaultMode } from '../services/credentialVault.js';
+
 const isProduction = () => process.env.NODE_ENV === 'production';
 
 // Without these the server cannot run safely.
@@ -24,6 +26,7 @@ const OPTIONAL = [
   { name: 'RAZORPAY_KEY_ID', why: 'subscription payments' },
   { name: 'RAZORPAY_KEY_SECRET', why: 'subscription payments' },
   { name: 'APP_URL', why: 'webhook URLs shown to admins (defaults to https://realsalepro.com)' },
+  { name: 'CREDENTIALS_MASTER_KEY', why: 'encrypted storage of tenant integration credentials (stored in plaintext without it)' },
 ];
 
 // Old names still read by the code; prefer the canonical name.
@@ -63,6 +66,11 @@ export function validateEnv() {
 
   for (const { alias, canonical } of DEPRECATED_ALIASES) {
     if (isSet(alias)) console.warn(`⚠️  ${alias} is deprecated; use ${canonical}.`);
+  }
+
+  // Throws on a malformed key, so a bad value stops the start instead of failing on first use.
+  if (isVaultEnabled()) {
+    console.log(`🔐 Credential vault enabled (mode: ${vaultMode()}).`);
   }
 
   if (isProduction() && process.env.ENABLE_DEV_ROLE_SWITCH === 'true') {

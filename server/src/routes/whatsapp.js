@@ -24,6 +24,7 @@ import {
   captureWidgetLead,
 } from '../services/whatsappHubService.js';
 import { testLeadConfirmationWhatsApp } from '../services/whatsappService.js';
+import { hydrateTenantSettings, updateTenantSettings } from '../services/tenantSettingsService.js';
 import {
   recordConversationFeedback,
   listLearningPatterns,
@@ -70,15 +71,16 @@ async function verifyMetaSignature(req) {
   }
   if (phoneNumberIds.size > 0) {
     const tRes = await query(
-      `SELECT settings->'integrations'->'whatsapp'->>'appSecret' AS wa_secret,
-              settings->'integrations'->'meta'->>'appSecret' AS meta_secret
-         FROM tenants
+      `SELECT id, settings FROM tenants
         WHERE settings->'integrations'->'whatsapp'->>'phoneNumberId' = ANY($1::text[])`,
       [[...phoneNumberIds]]
     );
     for (const row of tRes.rows) {
-      if (row.wa_secret) secrets.push(row.wa_secret);
-      if (row.meta_secret) secrets.push(row.meta_secret);
+      const settings = await hydrateTenantSettings(row.id, row.settings);
+      const waSecret = settings.integrations?.whatsapp?.appSecret;
+      const metaSecret = settings.integrations?.meta?.appSecret;
+      if (waSecret) secrets.push(waSecret);
+      if (metaSecret) secrets.push(metaSecret);
     }
   }
 
@@ -302,7 +304,7 @@ router.post('/config', requireAuth, async (req, res) => {
         code: 'PRO_REQUIRED'
       });
     }
-    await updateWhatsAppConfig(req.body, tenantId);
+    await updateWhatsAppConfig(req.body, tenantId, { actor: req.user?.id });
     const saved = await getWhatsAppConfig(tenantId);
     return res.json({
       success: true,
@@ -588,19 +590,14 @@ router.post('/agents-access', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'enabledAgentIds array required' });
     }
 
-    const tenantRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
-    const currentSettings = tenantRes.rows[0]?.settings || {};
-    const integrations = currentSettings.integrations || {};
-    const whatsapp = integrations.whatsapp || {};
-
-    whatsapp.enabled_agent_ids = enabledAgentIds;
-    integrations.whatsapp = whatsapp;
-    currentSettings.integrations = integrations;
-
-    await query('UPDATE tenants SET settings = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [
-      JSON.stringify(currentSettings),
-      tenantId,
-    ]);
+    await updateTenantSettings(tenantId, (currentSettings) => {
+      const integrations = currentSettings.integrations || {};
+      const whatsapp = integrations.whatsapp || {};
+      whatsapp.enabled_agent_ids = enabledAgentIds;
+      integrations.whatsapp = whatsapp;
+      currentSettings.integrations = integrations;
+      return currentSettings;
+    }, { actor: req.user?.id });
 
     return res.json({ success: true, message: 'WhatsApp team agent access saved successfully', enabledAgentIds });
   } catch (err) {

@@ -5,6 +5,7 @@ import { query } from '../db/index.js';
 import { isPlatformRole, requirePlatformAdmin, requireRole, requireTenantAccess } from '../middleware/auth.js';
 import { handleRegistrationLearning } from '../services/leadIntelligenceService.js';
 import { mergeSettingsPreservingSecrets, redactSettings } from '../utils/secrets.js';
+import { getTenantSettings, hydrateTenantSettings, updateTenantSettings } from '../services/tenantSettingsService.js';
 
 const TENANT_ADMIN_ROLES = ['super_admin', 'admin'];
 const canReadAdminSecrets = (user) => isPlatformRole(user) || TENANT_ADMIN_ROLES.includes(user?.role);
@@ -247,9 +248,11 @@ router.get('/:id', requireTenantAccess, async (req, res) => {
     );
     if (result.rows.length === 0) return res.json(null);
     const t = result.rows[0];
+    const adminReadable = canReadAdminSecrets(req.user);
+    const settings = adminReadable ? await hydrateTenantSettings(t.id, t.settings) : t.settings;
     return res.json({
       ...t,
-      settings: redactSettings(t.settings, { adminReadable: canReadAdminSecrets(req.user) }),
+      settings: redactSettings(settings, { adminReadable }),
       _id: t.id,
     });
   } catch (err) {
@@ -270,10 +273,13 @@ router.patch('/:id', requireTenantAccess, requireRole('super_admin', 'admin'), a
     if (name !== undefined) { fields.push(`name = $${idx++}`); values.push(name); }
     if (settings !== undefined) {
       // Clients only ever see masked credentials; never let a masked echo overwrite the stored value.
-      const existing = await query('SELECT settings FROM tenants WHERE id = $1', [id]);
-      const merged = mergeSettingsPreservingSecrets(settings, existing.rows[0]?.settings || {});
-      fields.push(`settings = $${idx++}`);
-      values.push(JSON.stringify(merged));
+      // Credentials are written to the encrypted vault (tenantSettingsService).
+      const saved = await updateTenantSettings(
+        id,
+        (current) => mergeSettingsPreservingSecrets(settings, current),
+        { actor: req.user?.id }
+      );
+      if (!saved) return res.status(404).json({ error: 'Tenant not found' });
     }
     if (subscription_status !== undefined) { fields.push(`subscription_status = $${idx++}`); values.push(subscription_status); }
     if (plan_tier !== undefined) { fields.push(`plan_tier = $${idx++}`); values.push(plan_tier); }
@@ -309,36 +315,17 @@ router.patch('/:id', requireTenantAccess, requireRole('super_admin', 'admin'), a
 router.get('/:id/webhook-secret', requireTenantAccess, requireRole('super_admin'), async (req, res) => {
   try {
     const { id } = req.params;
-    const existing = await query('SELECT settings FROM tenants WHERE id = $1', [id]);
-    if (existing.rows.length === 0) return res.status(404).json({ error: 'Tenant not found' });
+    const current = await getTenantSettings(id);
+    if (!current) return res.status(404).json({ error: 'Tenant not found' });
+    if (current.integrations?.webhookSecret) return res.json({ secret: current.integrations.webhookSecret });
 
-    const current = existing.rows[0].settings?.integrations?.webhookSecret;
-    if (current) return res.json({ secret: current });
-
-    // Create it atomically so two admins opening the page never end up with
-    // two different tokens.
-    const secret = `whsec_${crypto.randomBytes(24).toString('hex')}`;
-    const created = await query(
-      `UPDATE tenants
-          SET settings = jsonb_set(
-                jsonb_set(COALESCE(settings, '{}'::jsonb), '{integrations}',
-                          COALESCE(settings->'integrations', '{}'::jsonb), true),
-                '{integrations,webhookSecret}', to_jsonb($2::text), true),
-              updated_at = CURRENT_TIMESTAMP
-        WHERE id = $1
-          AND COALESCE(settings->'integrations'->>'webhookSecret', '') = ''
-        RETURNING settings->'integrations'->>'webhookSecret' AS secret`,
-      [id, secret]
-    );
-
-    if (created.rows.length > 0) return res.json({ secret: created.rows[0].secret });
-
-    // Someone else created one between our read and write.
-    const again = await query(
-      `SELECT settings->'integrations'->>'webhookSecret' AS secret FROM tenants WHERE id = $1`,
-      [id]
-    );
-    return res.json({ secret: again.rows[0]?.secret || secret });
+    // Created under a row lock, so two admins opening the page never end up with two tokens.
+    const candidate = `whsec_${crypto.randomBytes(24).toString('hex')}`;
+    const saved = await updateTenantSettings(id, (stored) => {
+      if (stored.integrations?.webhookSecret) return stored;
+      return { ...stored, integrations: { ...(stored.integrations || {}), webhookSecret: candidate } };
+    }, { actor: req.user?.id });
+    return res.json({ secret: saved?.integrations?.webhookSecret || candidate });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

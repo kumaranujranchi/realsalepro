@@ -1,4 +1,5 @@
 import { query } from '../db/index.js';
+import { hydrateTenantRow } from './tenantSettingsService.js';
 
 /**
  * Normalizes phone numbers for WhatsApp API (E.164 without plus)
@@ -169,6 +170,7 @@ export async function sendLeadWelcomeWhatsApp({ tenantId, lead }) {
 
     // Fetch tenant settings
     const tenantRes = await query('SELECT id, name, settings, plan_tier, subscription_status FROM tenants WHERE id = $1', [tenantId]);
+    await hydrateTenantRow(tenantRes.rows[0], tenantId);
     if (tenantRes.rows.length === 0) return null;
 
     const tenant = tenantRes.rows[0];
@@ -310,6 +312,7 @@ export async function testLeadConfirmationWhatsApp({ tenantId, toPhone, template
   if (!toPhone) throw new Error('Phone number is required for test send');
 
   const tenantRes = await query('SELECT id, name, settings FROM tenants WHERE id = $1', [tenantId]);
+  await hydrateTenantRow(tenantRes.rows[0], tenantId);
   const tenant = tenantRes.rows[0] || {};
   const settings = tenant.settings || {};
   const whatsapp = settings.integrations?.whatsapp || {};

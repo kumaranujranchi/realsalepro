@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { query } from '../db/index.js';
+import { hydrateTenantSettings } from './tenantSettingsService.js';
 
 let tableChecked = false;
 async function ensureCapiTableExists() {
@@ -204,6 +205,7 @@ export async function dispatchCrmConversionEvent(lead, newStatus, tenantOrTenant
     }
 
     if (!tenant) return;
+    tenant = { ...tenant, settings: await hydrateTenantSettings(tenant.id || tenantId, tenant.settings) };
 
     const metaConfig = tenant.settings?.integrations?.meta_capi;
     if (!metaConfig || !metaConfig.enabled || !metaConfig.pixelId || !metaConfig.accessToken) {

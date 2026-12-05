@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import { requireAuth, isPlatformRole } from '../middleware/auth.js';
 import { suppliedSecret } from '../utils/secrets.js';
 import { isAllowedBspEndpoint, sendMetaCloudMessage, sendWatiMessage } from '../services/whatsappService.js';
+import { hydrateTenantRow } from '../services/tenantSettingsService.js';
 
 const router = Router();
 
@@ -28,6 +29,7 @@ router.post('/exchange-code', requireAuth, async (req, res) => {
     let tenantMeta = null;
     if (req.user?.tenant_id) {
       const tenantRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      await hydrateTenantRow(tenantRes.rows[0], req.user.tenant_id);
       tenantMeta = tenantRes.rows[0]?.settings?.integrations?.meta || null;
     }
 
@@ -194,6 +196,7 @@ router.post('/whatsapp-test', requireAuth, async (req, res) => {
     let storedWa = {};
     if (req.user?.tenant_id) {
       const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      await hydrateTenantRow(tRes.rows[0], req.user.tenant_id);
       storedWa = tRes.rows[0]?.settings?.integrations?.whatsapp || {};
     }
     const phoneNumberId = req.body.phoneNumberId || storedWa.phoneNumberId;

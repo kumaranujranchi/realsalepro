@@ -2,6 +2,9 @@ import { Router } from 'express';
 import { query } from '../db/index.js';
 import { sendLeadWelcomeWhatsApp } from '../services/whatsappService.js';
 import { recordLeadConsent } from '../services/consentService.js';
+import { findTenantsByCredential } from '../services/credentialVault.js';
+import { hydrateTenantRow } from '../services/tenantSettingsService.js';
+import { isMaskedSecret } from '../utils/secrets.js';
 
 const router = Router();
 
@@ -174,14 +177,22 @@ async function handleInboundLead(req, res) {
       return res.status(429).json({ error: 'Too many requests for this webhook token' });
     }
 
+    // Settings store a mask ("••••••••" + last 4) in place of the token once it is in the vault, and
+    // that mask is visible to every user of the workspace: it must never work as a token.
+    if (token && isMaskedSecret(String(token))) {
+      return res.status(404).json({ error: 'Unknown webhook token' });
+    }
+
     let tenantResult;
     if (token) {
+      // Vault lookup by keyed hash first; the JSONB match covers tokens not yet backfilled.
+      const vaultIds = await findTenantsByCredential('integrations.webhookSecret', token);
       tenantResult = await query(
         `SELECT id, name, settings FROM tenants
-          WHERE settings->'integrations'->>'webhookSecret' = $1
+          WHERE (id = ANY($2::text[]) OR settings->'integrations'->>'webhookSecret' = $1)
             AND COALESCE(is_active, true) = true
           LIMIT 1`,
-        [token]
+        [token, vaultIds]
       );
 
       // DEPRECATED: a tenant id is not a secret (it appears in URLs and API responses), so accepting it
@@ -225,6 +236,7 @@ async function handleInboundLead(req, res) {
       });
     }
 
+    await hydrateTenantRow(tenantResult.rows[0]);
     const tenantId = tenantResult.rows[0].id;
     const settings = tenantResult.rows[0].settings || {};
     const integration = portal.integrationKey ? settings.integrations?.[portal.integrationKey] : null;

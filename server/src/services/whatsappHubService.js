@@ -7,6 +7,12 @@ import {
 } from './leadIntelligenceService.js';
 import { recordLeadConsent, processDataErasureRequest } from './consentService.js';
 import { isMaskedSecret, suppliedSecret } from '../utils/secrets.js';
+import {
+  hydrateTenantRow,
+  readPlatformSecret,
+  storePlatformSecret,
+  updateTenantSettings,
+} from './tenantSettingsService.js';
 
 let schemaInitialized = false;
 
@@ -220,13 +226,27 @@ export async function getWhatsAppConfig(tenantId = null) {
     // If DB is offline or table initializing, gracefully use environment fallbacks
   }
 
+  // Platform credentials: encrypted vault first, then the legacy column (unless it only holds a mask).
+  let storedToken = '';
+  let storedVerifyToken = '';
+  let storedAiKey = '';
+  try {
+    [storedToken, storedVerifyToken, storedAiKey] = await Promise.all([
+      readPlatformSecret('whatsapp.accessToken', row.access_token),
+      readPlatformSecret('whatsapp.webhookVerifyToken', row.webhook_verify_token),
+      readPlatformSecret('whatsapp.deepseekApiKey', row.deepseek_api_key),
+    ]);
+  } catch (err) {
+    console.error('[getWhatsAppConfig] Could not read platform credentials from the vault:', err.message);
+  }
+
   const platformConfig = {
     wabaId: row.waba_id || process.env.META_WABA_ID || process.env.WHATSAPP_WABA_ID || '',
     phoneNumberId: row.phone_number_id || process.env.META_PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || '',
-    accessToken: row.access_token || process.env.META_WA_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN || '',
-    webhookVerifyToken: row.webhook_verify_token || process.env.META_WA_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || '',
+    accessToken: storedToken || process.env.META_WA_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN || '',
+    webhookVerifyToken: storedVerifyToken || process.env.META_WA_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || '',
     botEnabled: row.bot_enabled ?? true,
-    deepseekApiKey: row.deepseek_api_key || process.env.DEEPSEEK_API_KEY || '',
+    deepseekApiKey: storedAiKey || process.env.DEEPSEEK_API_KEY || '',
     aiModel: row.ai_model || process.env.DEEPSEEK_MODEL || 'deepseek-chat',
     aiEnabled: row.ai_enabled ?? true,
     welcomeMessage: row.welcome_message || '',
@@ -247,7 +267,10 @@ export async function getWhatsAppConfig(tenantId = null) {
 
   // Tenant configuration - STRICTLY ISOLATED. Never fall back to platform credentials or phone numbers!
   try {
-    const tRes = await query('SELECT id, name, phone, email, settings FROM tenants WHERE id = $1', [tenantId]);
+    // tenants has no phone/email columns: selecting them made this query fail, so tenant
+    // WhatsApp settings were never loaded. Contact details come from the WhatsApp settings instead.
+    const tRes = await query('SELECT id, name, settings FROM tenants WHERE id = $1', [tenantId]);
+    await hydrateTenantRow(tRes.rows[0], tenantId);
     const tenant = tRes.rows[0] || {};
     const tenantSettings = tenant.settings || {};
     const tenantWa = tenantSettings.integrations?.whatsapp || {};
@@ -322,7 +345,7 @@ export async function getWhatsAppConfig(tenantId = null) {
 /**
  * Update Meta WhatsApp Cloud API credentials & DeepSeek AI Settings
  */
-export async function updateWhatsAppConfig(payload, tenantId = null) {
+export async function updateWhatsAppConfig(payload, tenantId = null, { actor } = {}) {
   const {
     wabaId,
     phoneNumberId,
@@ -342,58 +365,53 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
   } = payload;
 
   if (tenantId) {
-    // Save to tenant settings JSONB
-    const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
-    const currentSettings = tRes.rows[0]?.settings || {};
-    const existingWa = currentSettings.integrations?.whatsapp || {};
+    // Save to tenant settings. Credentials go to the encrypted vault (tenantSettingsService); a
+    // masked value from the UI keeps the stored credential.
+    const saved = await updateTenantSettings(tenantId, (currentSettings) => {
+      const existingWa = currentSettings.integrations?.whatsapp || {};
 
-    let tokenToSave = accessToken;
-    if (accessToken && isMaskedSecret(accessToken)) {
-      tokenToSave = existingWa.accessToken;
-    }
+      let tokenToSave = accessToken;
+      if (accessToken && isMaskedSecret(accessToken)) {
+        tokenToSave = existingWa.accessToken;
+      }
 
-    let keyToSave = aiApiKey || deepseekApiKey;
-    if (keyToSave && isMaskedSecret(keyToSave)) {
-      keyToSave = existingWa.aiApiKey || existingWa.deepseekApiKey;
-    }
+      let keyToSave = aiApiKey || deepseekApiKey;
+      if (keyToSave && isMaskedSecret(keyToSave)) {
+        keyToSave = existingWa.aiApiKey || existingWa.deepseekApiKey;
+      }
 
-    const updatedWa = {
-      ...existingWa,
-      wabaId: wabaId ?? existingWa.wabaId,
-      phoneNumberId: phoneNumberId ?? existingWa.phoneNumberId,
-      accessToken: tokenToSave ?? existingWa.accessToken,
-      webhookVerifyToken: webhookVerifyToken ?? existingWa.webhookVerifyToken,
-      botEnabled: botEnabled ?? existingWa.botEnabled ?? true,
-      welcomeMessage: welcomeMessage ?? existingWa.welcomeMessage,
-      agentNotifyEmail: agentNotifyEmail ?? existingWa.agentNotifyEmail,
-      agentNotifyPhone: agentNotifyPhone ?? existingWa.agentNotifyPhone,
-      aiProvider: aiProvider ?? existingWa.aiProvider ?? 'builtin',
-      aiApiKey: keyToSave ?? existingWa.aiApiKey,
-      deepseekApiKey: keyToSave ?? existingWa.deepseekApiKey,
-      aiModel: aiModel ?? existingWa.aiModel ?? 'deepseek-chat',
-      aiEnabled: aiEnabled ?? existingWa.aiEnabled ?? true,
-      widget: widget ?? existingWa.widget,
-      leadConfirmation: {
-        ...(existingWa.leadConfirmation || {}),
-        ...(leadConfirmation || {}),
-        excludeManualLeads: true, // ALWAYS strictly true
-      },
-      updatedAt: new Date().toISOString(),
-    };
+      const updatedWa = {
+        ...existingWa,
+        wabaId: wabaId ?? existingWa.wabaId,
+        phoneNumberId: phoneNumberId ?? existingWa.phoneNumberId,
+        accessToken: tokenToSave ?? existingWa.accessToken,
+        webhookVerifyToken: (webhookVerifyToken && !isMaskedSecret(webhookVerifyToken) ? webhookVerifyToken : null) ?? existingWa.webhookVerifyToken,
+        botEnabled: botEnabled ?? existingWa.botEnabled ?? true,
+        welcomeMessage: welcomeMessage ?? existingWa.welcomeMessage,
+        agentNotifyEmail: agentNotifyEmail ?? existingWa.agentNotifyEmail,
+        agentNotifyPhone: agentNotifyPhone ?? existingWa.agentNotifyPhone,
+        aiProvider: aiProvider ?? existingWa.aiProvider ?? 'builtin',
+        aiApiKey: keyToSave ?? existingWa.aiApiKey,
+        deepseekApiKey: keyToSave ?? existingWa.deepseekApiKey,
+        aiModel: aiModel ?? existingWa.aiModel ?? 'deepseek-chat',
+        aiEnabled: aiEnabled ?? existingWa.aiEnabled ?? true,
+        widget: widget ?? existingWa.widget,
+        leadConfirmation: {
+          ...(existingWa.leadConfirmation || {}),
+          ...(leadConfirmation || {}),
+          excludeManualLeads: true, // ALWAYS strictly true
+        },
+        updatedAt: new Date().toISOString(),
+      };
 
-    const newIntegrations = {
-      ...(currentSettings.integrations || {}),
-      whatsapp: updatedWa,
-    };
+      return {
+        ...currentSettings,
+        integrations: { ...(currentSettings.integrations || {}), whatsapp: updatedWa },
+      };
+    }, { actor });
 
-    await query(`
-      UPDATE tenants
-      SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{integrations}', $2::jsonb, true),
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1
-    `, [tenantId, JSON.stringify(newIntegrations)]);
-
-    return updatedWa;
+    if (!saved) throw new Error('Workspace not found');
+    return saved.integrations?.whatsapp || {};
   }
 
   await initWhatsAppSchema();
@@ -411,6 +429,12 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
     const existing = await getWhatsAppConfig();
     deepseekKeyToSave = existing.deepseekApiKey;
   }
+
+  // Credentials go to the encrypted vault; the legacy columns keep plaintext (dual) or a mask (vault).
+  const verifyTokenToSave = webhookVerifyToken && !isMaskedSecret(webhookVerifyToken) ? webhookVerifyToken : null;
+  tokenToSave = await storePlatformSecret('whatsapp.accessToken', tokenToSave, { actor });
+  deepseekKeyToSave = await storePlatformSecret('whatsapp.deepseekApiKey', deepseekKeyToSave, { actor });
+  const storedVerifyToken = await storePlatformSecret('whatsapp.webhookVerifyToken', verifyTokenToSave, { actor });
 
   await query(`
     INSERT INTO whatsapp_platform_config (
@@ -435,7 +459,7 @@ export async function updateWhatsAppConfig(payload, tenantId = null) {
     wabaId || null,
     phoneNumberId || null,
     tokenToSave || null,
-    webhookVerifyToken || null,
+    storedVerifyToken || null,
     botEnabled ?? true,
     welcomeMessage || null,
     agentNotifyEmail || null,
@@ -459,6 +483,7 @@ export async function testMetaConnection({ phoneNumberId = null, accessToken = n
 
   if (tenantId && (!targetPhoneId || !targetToken)) {
     const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
+    await hydrateTenantRow(tRes.rows[0], tenantId);
     const wa = tRes.rows[0]?.settings?.integrations?.whatsapp;
     if (wa?.phoneNumberId && wa?.accessToken) {
       targetPhoneId = targetPhoneId || wa.phoneNumberId;
@@ -527,6 +552,7 @@ export async function sendMetaOutboundMessage({ toPhone, text, templateName, lan
 
   if (tenantId) {
     const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
+    await hydrateTenantRow(tRes.rows[0], tenantId);
     const wa = tRes.rows[0]?.settings?.integrations?.whatsapp;
     if (wa?.phoneNumberId && wa?.accessToken) {
       phoneNumberId = wa.phoneNumberId;
@@ -1166,6 +1192,7 @@ export async function generateSalesAiReply({
   // If this conversation belongs to a tenant with custom AI model credentials, use tenant's model!
   if (tenantId) {
     const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
+    await hydrateTenantRow(tRes.rows[0], tenantId);
     const wa = tRes.rows[0]?.settings?.integrations?.whatsapp;
     if (wa?.aiApiKey) {
       apiKey = wa.aiApiKey;

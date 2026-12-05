@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query } from '../db/index.js';
 import { sendMetaCAPIEvent } from '../services/capiService.js';
 import { suppliedSecret } from '../utils/secrets.js';
+import { hydrateTenantRow } from '../services/tenantSettingsService.js';
 
 const router = Router();
 
@@ -18,6 +19,7 @@ router.post('/test', async (req, res) => {
     let stored = {};
     if (req.user?.tenant_id) {
       const tRes = await query('SELECT settings FROM tenants WHERE id = $1', [req.user.tenant_id]);
+      await hydrateTenantRow(tRes.rows[0], req.user.tenant_id);
       stored = tRes.rows[0]?.settings?.integrations?.meta_capi || {};
     }
     const pixelId = req.body.pixelId || stored.pixelId;
